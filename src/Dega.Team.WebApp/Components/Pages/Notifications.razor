@@ -1,0 +1,99 @@
+@page "/notifications"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject ApplicationDbContext Db
+@inject IJSRuntime JS
+@rendermode InteractiveServer
+
+<div class="notifications-page">
+    <div class="section-heading-row">
+        <div><span class="section-index">DEGA.TEAM / ACTIVITY</span><h1>Уведомления</h1><p>Заявки в команды, симпатии, решения по участию и напоминания о мероприятиях.</p></div>
+        @if (!_isDemo)
+        {
+            <div class="notifications-actions">
+                <button type="button" class="button-outline small push-action" aria-pressed="false" onclick="window.degaPush.toggle(this)">Включить уведомления браузера</button>
+                @if (_notifications.Any(x => !x.IsRead)) { <button class="button-light" @onclick="MarkAllReadAsync">Прочитать всё ↗</button> }
+            </div>
+        }
+    </div>
+    @if (_isDemo)
+    {
+        <div class="editorial-empty"><h2>Уведомления доступны после входа</h2><p>В демо-режиме доступен только просмотр общей информации.</p></div>
+    }
+    else if (_loading)
+    {
+        <div class="loading-line">Загружаем уведомления…</div>
+    }
+    else if (!_notifications.Any())
+    {
+        <div class="editorial-empty"><h2>Пока тихо.</h2><p>Здесь появятся важные события твоего сообщества.</p></div>
+    }
+    else
+    {
+        <div class="notification-list">
+            @foreach (var item in _notifications)
+            {
+                <article class="notification-item @(item.IsRead ? "notification-read" : "notification-unread")">
+                    <div class="notification-main">
+                        <span class="notification-dot"></span>
+                        <div><strong>@item.Title</strong><p>@item.Body</p><small>@item.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy · HH:mm")</small>
+                            @if (!string.IsNullOrWhiteSpace(item.Link)) { <a class="text-arrow" href="@item.Link">Открыть ↗</a> }
+                        </div>
+                    </div>
+                    @if (!item.IsRead) { <button class="button-outline small" @onclick="() => MarkReadAsync(item.Id)">Прочитано</button> }
+                </article>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private List<Notification> _notifications = [];
+    private bool _loading = true;
+    private bool _isDemo;
+    private string _userId = "";
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    protected override async Task OnInitializedAsync()
+    {
+        var state = AuthStateTask is null ? null : await AuthStateTask;
+        _isDemo = state is not null && DemoMode.IsDemo(state.User);
+        if (_isDemo) { _loading = false; return; }
+        var email = state?.User.Identity?.Name;
+        if (string.IsNullOrWhiteSpace(email)) { _loading = false; return; }
+        _userId = await Db.Users.Where(u => u.Email == email).Select(u => u.Id).FirstOrDefaultAsync() ?? "";
+        await LoadAsync();
+    }
+    private async Task LoadAsync()
+    {
+        _notifications = await Db.Notifications.Where(n => n.UserId == _userId).OrderByDescending(n => n.CreatedAt).Take(100).ToListAsync();
+        _loading = false;
+    }
+    private async Task MarkReadAsync(int id)
+    {
+        var item = await Db.Notifications.FirstOrDefaultAsync(n => n.Id == id && n.UserId == _userId);
+        if (item is null) return;
+        item.IsRead = true;
+        await Db.SaveChangesAsync();
+        await LoadAsync();
+        await UpdateHeaderCountAsync();
+    }
+    private async Task MarkAllReadAsync()
+    {
+        var items = await Db.Notifications.Where(n => n.UserId == _userId && !n.IsRead).ToListAsync();
+        foreach (var item in items) item.IsRead = true;
+        await Db.SaveChangesAsync();
+        await LoadAsync();
+        await UpdateHeaderCountAsync();
+    }
+
+    private async Task UpdateHeaderCountAsync()
+    {
+        var unreadCount = await Db.Notifications.CountAsync(notification =>
+            notification.UserId == _userId && !notification.IsRead);
+        await JS.InvokeVoidAsync("degaNotifications.updateUnreadCount", unreadCount);
+    }
+}

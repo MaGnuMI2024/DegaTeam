@@ -1,0 +1,194 @@
+@page "/profile/{UserId}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject ApplicationDbContext Db
+@rendermode InteractiveServer
+
+<div class="public-profile-page">
+    @if (_loading)
+    {
+        <div class="loading-line">Загружаем профиль…</div>
+    }
+    else if (_profile is null)
+    {
+        <div class="editorial-empty"><h2>Профиль не найден</h2><a href="/teams">Вернуться к командам ↗</a></div>
+    }
+    else
+    {
+        <div class="profile-back-row"><a href="javascript:history.back()" class="text-arrow">← Назад</a>@if (!_isDemo && _currentUserId != UserId){<button class="report-link" @onclick="() => _showReport = true">Пожаловаться на профиль</button>}</div>
+        <section class="public-profile-card">
+            <img class="public-profile-avatar" src="@(_profile.AvatarUrl ?? "/images/avatars/default.svg")" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="" />
+            <div class="public-profile-info"><span class="section-index">УЧАСТНИК DEGA.TEAM</span><h1>@_profile.FullName</h1><p>@_profile.Faculty · @CourseLabel(_profile.Course) · @_profile.University</p>@if (_profile.IsVerifiedStudent) { <span class="admin-status status-success public-profile-verification">Статус студента подтверждён</span> }</div>
+            <div class="public-profile-bio"><span>О СЕБЕ</span><p>@(string.IsNullOrWhiteSpace(_profile.Bio) ? "Пользователь пока не добавил описание." : _profile.Bio)</p></div>
+            <div class="public-profile-skills"><span>НАВЫКИ И ИНТЕРЕСЫ</span><div>@foreach (var skill in ParseSkills(_profile.SkillsJson)){<i>@skill</i>}</div></div>
+            <ProfileContacts Profile="_profile" CanSeeContacts="_canSeeContacts" IsDemo="_isDemo" />
+        </section>
+        @if (!string.IsNullOrWhiteSpace(_statusMessage)) { <div class="notice-line">@_statusMessage</div> }
+    }
+</div>
+
+@if (_showReport && _profile is not null)
+{
+    <div class="editorial-modal-backdrop" @onclick="() => _showReport = false">
+        <section class="editorial-modal report-modal" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
+            <button class="modal-close" @onclick="() => _showReport = false">×</button>
+            <span class="section-index">ОБРАТНАЯ СВЯЗЬ / ЖАЛОБА</span>
+            <h2>Пожаловаться на профиль</h2>
+            <p>Жалоба попадёт на проверку администратору. Блокировка применяется только после рассмотрения.</p>
+            <label>Причина<select class="editorial-select" @bind="_reason"><option>Нежелательные сообщения или реклама</option><option>Оскорбления или травля</option><option>Поддельная анкета</option><option>Неприемлемые материалы</option><option>Другое</option></select></label>
+            <label>Подробности<textarea class="editorial-textarea" rows="4" maxlength="1200" @bind="_details" placeholder="Опиши ситуацию. Не добавляй личные данные третьих лиц."></textarea></label>
+            <label>Фото или видео (до 3 файлов, максимум 8 МБ каждый)
+                <InputFile class="editorial-input" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" multiple OnChange="OnEvidenceSelectedAsync" />
+            </label>
+            @if (_selectedEvidence.Count > 0)
+            {
+                <ul class="report-evidence-list">
+                    @foreach (var evidence in _selectedEvidence)
+                    {
+                        <li>@evidence.FileName</li>
+                    }
+                </ul>
+            }
+            @if (!string.IsNullOrWhiteSpace(_evidenceError)) { <div class="inline-warning">@_evidenceError</div> }
+            @if (!string.IsNullOrWhiteSpace(_reportError)) { <div class="inline-warning">@_reportError</div> }
+            <button class="button-dark full" @onclick="SubmitReportAsync" disabled="@_submitting">@(_submitting ? "Отправляем…" : "Отправить жалобу ↗")</button>
+        </section>
+    </div>
+}
+
+@code {
+    private const int MaxEvidenceFiles = 3;
+    private const long MaxEvidenceFileSize = 8 * 1024 * 1024;
+    private sealed record SelectedEvidence(string FileName, string ContentType, byte[] Data);
+
+    [Parameter] public string UserId { get; set; } = "";
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    private UserProfile? _profile;
+    private string _currentUserId = "";
+    private string _reason = "Нежелательные сообщения или реклама";
+    private string _details = "";
+    private string _statusMessage = "";
+    private string _reportError = "";
+    private bool _showReport;
+    private bool _submitting;
+    private bool _loading = true;
+    private bool _canSeeContacts;
+    private bool _isDemo;
+    private List<SelectedEvidence> _selectedEvidence = [];
+    private string _evidenceError = "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        if (AuthStateTask is not null)
+        {
+            var state = await AuthStateTask;
+            _isDemo = DemoMode.IsDemo(state.User);
+            var email = state.User.Identity?.Name;
+            if (!string.IsNullOrWhiteSpace(email)) _currentUserId = await Db.Users.Where(u => u.Email == email).Select(u => u.Id).FirstOrDefaultAsync() ?? "";
+        }
+        _profile = await Db.UserProfiles.FirstOrDefaultAsync(p => p.UserId == UserId && p.User.IsBanned == false);
+        _canSeeContacts = !_isDemo && _profile is not null &&
+            (_currentUserId == UserId || _profile.ShowContacts);
+        _loading = false;
+    }
+
+    private async Task SubmitReportAsync()
+    {
+        _reportError = "";
+        if (_isDemo) return;
+        if (_profile is null || string.IsNullOrWhiteSpace(_currentUserId)) return;
+        if (_currentUserId == UserId) { _reportError = "Нельзя пожаловаться на собственный профиль."; return; }
+        if (await Db.UserComplaints.AnyAsync(c => c.ReporterUserId == _currentUserId && c.TargetUserId == UserId))
+        { _reportError = "Ты уже отправлял(а) жалобу на этот профиль."; return; }
+        _submitting = true;
+        try
+        {
+            var complaint = new UserComplaint
+            {
+                ReporterUserId = _currentUserId,
+                TargetUserId = UserId,
+                Reason = _reason,
+                Details = _details.Trim(),
+                Evidence = _selectedEvidence.Select(item => new UserComplaintEvidence
+                {
+                    FileName = item.FileName,
+                    ContentType = item.ContentType,
+                    Data = item.Data
+                }).ToList()
+            };
+            Db.UserComplaints.Add(complaint);
+            await Db.SaveChangesAsync();
+        }
+        finally
+        {
+            _submitting = false;
+        }
+        _showReport = false;
+        _statusMessage = "Жалоба отправлена администратору на рассмотрение.";
+    }
+
+    private async Task OnEvidenceSelectedAsync(InputFileChangeEventArgs args)
+    {
+        _evidenceError = "";
+        _selectedEvidence = [];
+        IReadOnlyList<IBrowserFile> files;
+        try
+        {
+            files = args.GetMultipleFiles(MaxEvidenceFiles);
+        }
+        catch (InvalidOperationException)
+        {
+            _evidenceError = $"Можно прикрепить не более {MaxEvidenceFiles} файлов.";
+            return;
+        }
+
+        var selected = new List<SelectedEvidence>();
+        foreach (var file in files)
+        {
+            if (file.Size is <= 0 or > MaxEvidenceFileSize)
+            {
+                _evidenceError = "Размер каждого фото или видео не должен превышать 8 МБ.";
+                return;
+            }
+
+            await using var input = file.OpenReadStream(MaxEvidenceFileSize);
+            using var buffer = new MemoryStream();
+            await input.CopyToAsync(buffer);
+            var data = buffer.ToArray();
+            var contentType = DetectEvidenceContentType(data);
+            if (contentType is null)
+            {
+                _evidenceError = "Прикрепляйте только изображения JPG, PNG, WebP или видео MP4, WebM.";
+                return;
+            }
+
+            selected.Add(new SelectedEvidence(Path.GetFileName(file.Name), contentType, data));
+        }
+
+        _selectedEvidence = selected;
+    }
+
+    private static string? DetectEvidenceContentType(byte[] data)
+    {
+        if (data.Length >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
+            return "image/jpeg";
+        if (data.Length >= 8 && data.AsSpan(0, 8).SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }))
+            return "image/png";
+        if (data.Length >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' &&
+            data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P')
+            return "image/webp";
+        if (data.Length >= 12 && data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p')
+            return data[8] == 'q' && data[9] == 't' ? "video/quicktime" : "video/mp4";
+        if (data.Length >= 4 && data[0] == 0x1A && data[1] == 0x45 && data[2] == 0xDF && data[3] == 0xA3)
+            return "video/webm";
+        return null;
+    }
+
+    private static string[] ParseSkills(string? raw) => ProfileSkillCatalog.Parse(raw).Take(16).ToArray();
+    private static string CourseLabel(int course) => course switch { 5 => "Магистратура", 6 => "Аспирантура", _ => $"{course} курс" };
+}

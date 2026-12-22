@@ -1,0 +1,109 @@
+@page "/movements"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject IDbContextFactory<ApplicationDbContext> DbFactory
+@rendermode InteractiveServer
+
+<div class="movements-page">
+    <div class="section-heading-row">
+        <div>
+            <span class="section-index">03 / СООБЩЕСТВО</span>
+            <h1>Движения</h1>
+            <p>Находи студенческие объединения ДГТУ и присоединяйся к тем, что близки тебе.</p>
+        </div>
+        @if (!_isDemo)
+        {
+            <a class="button-light" href="/movements/manage">Представляешь организацию? ↗</a>
+        }
+    </div>
+    @if (_isDemo)
+    {
+        <div class="inline-warning">Демо-режим: карточки организаций доступны только для просмотра.</div>
+    }
+
+    @if (_movements.Count > 0)
+    {
+        <div class="movement-directory-tools">
+            <label for="movement-type-filter">Тип организации</label>
+            <select id="movement-type-filter" class="editorial-select" @bind="_selectedType">
+                <option value="">Все типы</option>
+                @foreach (var type in MovementTypes)
+                {
+                    <option value="@type">@type</option>
+                }
+            </select>
+            <span>@FilteredMovements.Count организаций</span>
+        </div>
+        @if (FilteredMovements.Count > 0)
+        {
+            <div class="movements-grid">
+                @foreach (var movement in FilteredMovements)
+                {
+                    <a class="movement-card" href="@($"/movements/{movement.Id}")">
+                        @if (!string.IsNullOrWhiteSpace(movement.ImageUrl))
+                        {
+                            <img class="movement-card-image" src="@movement.ImageUrl" alt="" loading="lazy" />
+                        }
+                        else
+                        {
+                            <div class="movement-card-image movement-card-placeholder" aria-hidden="true">@movement.Type</div>
+                        }
+                        <div class="movement-card-content">
+                            <span class="section-index">@movement.Type</span>
+                            <h2>@movement.Name</h2>
+                            <p>@movement.Summary</p>
+                            <span class="movement-card-cta">@(movement.IsRecruiting ? "Открыт набор" : "Подробнее") <span aria-hidden="true">↗</span></span>
+                        </div>
+                    </a>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="editorial-empty compact">Для выбранного типа организаций пока нет карточек.</div>
+        }
+    }
+    else
+    {
+        <div class="editorial-empty movement-empty-state">
+            <h2>Пока нет опубликованных движений</h2>
+            <p>Карточки появятся здесь, когда руководители заполнят информацию и она пройдёт проверку.</p>
+            @if (!_isDemo)
+            {
+                <a class="button-dark" href="/movements/manage">Предложить организацию ↗</a>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private List<Movement> _movements = [];
+    private string _selectedType = string.Empty;
+    private bool _isDemo;
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    private IReadOnlyList<string> MovementTypes => _movements
+        .Select(movement => movement.Type)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(type => type)
+        .ToList();
+    private List<Movement> FilteredMovements => string.IsNullOrWhiteSpace(_selectedType)
+        ? _movements
+        : _movements.Where(movement => movement.Type.Equals(_selectedType, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = AuthStateTask is null ? null : await AuthStateTask;
+        _isDemo = state is not null && DemoMode.IsDemo(state.User);
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _movements = await db.Movements
+            .AsNoTracking()
+            .Where(movement => movement.PublicationStatus == MovementPublicationStatus.Published)
+            .OrderBy(movement => movement.Type)
+            .ThenBy(movement => movement.Name)
+            .ToListAsync();
+    }
+}

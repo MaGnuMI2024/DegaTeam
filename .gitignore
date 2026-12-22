@@ -1,0 +1,10 @@
+
+# Generated local secrets
+App_Data/vapid-keys.json
+App_Data/vapid-keys.json.tmp
+**/Data/*.db
+**/Data/*.db-shm
+**/Data/*.db-wal
+**/bin/
+**/obj/
+.vs/

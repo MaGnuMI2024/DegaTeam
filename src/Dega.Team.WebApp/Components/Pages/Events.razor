@@ -1,0 +1,920 @@
+@page "/events"
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Integrations.University
+@using Dega.Team.WebApp.Services
+@inject IPushNotificationService PushNotifications
+@inject IDstuNewsService NewsService
+@inject ApplicationDbContext Db
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ILogger<Events> Logger
+@rendermode InteractiveServer
+@implements IAsyncDisposable
+
+<div class="events-page">
+    <div class="section-heading-row events-heading">
+        <div>
+            <span class="section-index">01 / АФИША</span>
+            <h1>События университета</h1>
+            <p>Выбери локацию на карте или открой мероприятие в афише.</p>
+        </div>
+        <div class="events-heading-note"><span class="live-dot"></span> Карта связана с афишей</div>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(_favoriteMessage))
+    {
+        <div class="notice-line" role="status">
+            @_favoriteMessage
+            @if (!string.IsNullOrWhiteSpace(_shareFallbackUrl))
+            {
+                <a class="event-share-fallback" href="@_shareFallbackUrl" target="_blank" rel="noopener noreferrer">@_shareFallbackUrl</a>
+            }
+        </div>
+    }
+
+    <div class="campus-switcher" role="tablist" aria-label="Площадки университета">
+        @foreach (var campus in Campuses)
+        {
+            <button type="button" role="tab" aria-selected="@(SelectedCampusId == campus.Id ? "true" : "false")" class="campus-tab @(SelectedCampusId == campus.Id ? "selected" : "")" @onclick="() => SelectCampus(campus.Id)">
+                <span>@campus.ShortLabel</span><strong>@campus.Name</strong><small>@GetCampusEventCount(campus.Id) событий</small>
+            </button>
+        }
+    </div>
+
+    <button type="button" class="mobile-map-launch" aria-haspopup="dialog" aria-controls="campus-map-frame" aria-expanded="@_isMobileMapOpen" @onclick="OpenMobileMap">
+        <span class="mobile-map-launch-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m3 6.5 5-2.5 8 2.5L21 4v13.5L16 20l-8-2.5L3 20z" />
+                <path d="M8 4v13.5M16 6.5V20" />
+            </svg>
+        </span>
+        <span class="mobile-map-launch-copy">
+            <small>КАРТА УНИВЕРСИТЕТА · @CurrentCampus.Name</small>
+            <strong>Открыть карту университета</strong>
+        </span>
+        <span class="mobile-map-launch-arrow" aria-hidden="true">↗</span>
+    </button>
+
+    <section class="campus-map-section @(_isMobileMapOpen ? "mobile-map-open" : "")"
+             role="@(_isMobileMapOpen ? "dialog" : null)"
+             aria-modal="@(_isMobileMapOpen ? "true" : null)"
+             aria-labelledby="campus-map-heading">
+        <div class="map-section-head">
+            <div><span class="section-index">ИНТЕРАКТИВНАЯ КАРТА</span><h2 id="campus-map-heading">@CurrentCampus.Name</h2><p>@CurrentCampus.Address</p></div>
+            <div class="map-legend"><span><i class="legend-dot"></i> Есть мероприятия</span><span><i class="legend-dot muted"></i> Корпус</span></div>
+            <button type="button" class="mobile-map-close" aria-label="Закрыть карту университета" title="Закрыть карту" @onclick="CloseMobileMap">×</button>
+        </div>
+        <div class="campus-map-frame" id="campus-map-frame">
+            <div class="campus-switcher mobile-map-campus-switcher" role="tablist" aria-label="Площадки университета">
+                @foreach (var campus in Campuses)
+                {
+                    <button type="button" role="tab" aria-selected="@(SelectedCampusId == campus.Id ? "true" : "false")" class="campus-tab @(SelectedCampusId == campus.Id ? "selected" : "")" @onclick="() => SelectCampus(campus.Id)">
+                        <span>@campus.ShortLabel</span><strong>@campus.Name</strong><small>@GetCampusEventCount(campus.Id) событий</small>
+                    </button>
+                }
+            </div>
+            @{
+                var activeBuilding = CurrentCampus.Buildings.FirstOrDefault(building => building.Id == SelectedBuildingId);
+            }
+            <div class="campus-map-stage" data-campus="@CurrentCampus.Id" @onclick="CloseMapPopup">
+                <img class="campus-map-image" src="@CurrentCampus.Image" alt="Карта территории университета: @CurrentCampus.Name" draggable="false" />
+                @foreach (var building in CurrentCampus.Buildings)
+                {
+                    var items = GetEventsForBuilding(building);
+                    if (building.X.HasValue && building.Y.HasValue)
+                    {
+                        <div class="map-pin-wrap @(SelectedBuildingId == building.Id ? "active" : "")" style="left:@PercentX(building.X.Value)%;top:@PercentY(building.Y.Value)%">
+                            <button type="button" class="map-pin @(items.Count > 0 ? "has-events" : "") @(SelectedBuildingId == building.Id ? "active" : "")" aria-label="@building.Name — @items.Count событий" title="@building.Name · @items.Count событий" @onclick="() => ToggleBuilding(building.Id)" @onclick:stopPropagation="true">
+                                <span class="pin-pulse"></span><span class="pin-count">@(items.Count > 0 ? items.Count.ToString() : "•")</span>
+                            </button>
+                        </div>
+                    }
+                }
+                <div class="map-caption"><span>DEGA.TEAM / КАРТА УНИВЕРСИТЕТА</span><strong>@CurrentCampus.Name</strong></div>
+            </div>
+            <div class="mobile-map-controls" role="group" aria-label="Управление картой" @onclick:stopPropagation="true">
+                <button type="button" aria-label="Приблизить карту" title="Приблизить" @onclick="ZoomMapInAsync">+</button>
+                <button type="button" aria-label="Отдалить карту" title="Отдалить" @onclick="ZoomMapOutAsync">−</button>
+                <button type="button" aria-label="Сбросить масштаб карты" title="Сбросить масштаб" @onclick="ResetMapViewAsync">↻</button>
+            </div>
+            <span class="mobile-map-hint">Перетаскивайте карту · масштабируйте двумя пальцами</span>
+            <div class="map-caption-mobile"><span>DEGA.TEAM / КАРТА УНИВЕРСИТЕТА</span><strong>@CurrentCampus.Name</strong></div>
+            @if (activeBuilding is not null && activeBuilding.X.HasValue && activeBuilding.Y.HasValue)
+            {
+                var buildingEvents = GetEventsForBuilding(activeBuilding);
+                <div class="map-cloud" role="region" aria-label="Мероприятия: @activeBuilding.Name" @onclick:stopPropagation="true">
+                    <div class="map-cloud-heading">
+                        <span>МЕРОПРИЯТИЯ</span>
+                        <b>@activeBuilding.Name</b>
+                        <button type="button" class="map-cloud-close" aria-label="Закрыть список мероприятий" @onclick="CloseMapPopup">×</button>
+                    </div>
+                    @if (buildingEvents.Count == 0)
+                    {
+                        <p class="map-cloud-empty">В этой локации пока нет опубликованных событий.</p>
+                    }
+                    else
+                    {
+                        <div class="map-cloud-events">
+                            @foreach (var ev in buildingEvents)
+                            {
+                                <button type="button" class="map-cloud-event" @onclick="() => OpenEvent(ev)">
+                                    <span class="map-cloud-event-copy">
+                                        <span>@ev.Title</span>
+                                        <small class="event-category-label">@ev.Category@if (ev.IsTop) { <span class="event-top-indicator"> · В топе</span> }</small>
+                                    </span>
+                                    <b>↗</b>
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+        @if (CurrentCampus.Buildings.Any(b => !b.X.HasValue && GetEventsForBuilding(b).Count > 0))
+        {
+            <div class="map-unplaced-events">
+                <div><span class="section-index">ТОЧКА ЕЩЁ НЕ РАЗМЕЧЕНА</span><strong>События в Медиа-парке</strong><small>Пока показываем их списком: координаты здания ещё не заданы.</small></div>
+                <div class="map-unplaced-list">
+                    @foreach (var building in CurrentCampus.Buildings.Where(b => !b.X.HasValue))
+                    {
+                        @foreach (var ev in GetEventsForBuilding(building))
+                        {
+                            <button type="button" @onclick="() => OpenEvent(ev)">
+                                <span class="map-unplaced-event-copy">
+                                    <span class="event-category-label">@ev.Category@if (ev.IsTop) { <span class="event-top-indicator"> · В топе</span> }</span>
+                                    <span>@ev.Title</span>
+                                </span>
+                                <b>↗</b>
+                            </button>
+                        }
+                    }
+                </div>
+            </div>
+        }
+        <div class="map-help-line">Нажми на круг у здания, чтобы появилось облачко мероприятий</div>
+    </section>
+
+    <section class="afisha-content">
+        <div class="afisha-toolbar">
+            <div><span class="section-index">02 / ВСЕ МЕРОПРИЯТИЯ</span><h2>Афиша</h2></div>
+            <div class="afisha-filters">
+                <input class="editorial-input" placeholder="Поиск по названию" @bind="SearchText" @bind:event="oninput" />
+                <select class="editorial-select" @bind="SelectedType"><option value="">Все типы</option>@foreach (var category in Categories){<option value="@category">@category</option>}</select>
+            </div>
+        </div>
+        <nav class="event-feed-tabs" role="tablist" aria-label="Лента мероприятий">
+            <button type="button" role="tab" aria-selected="@_showFavoritesOnly" class="event-feed-tab @(_showFavoritesOnly ? "active" : "")" @onclick="ShowFavoriteEvents">
+                Избранное <span>@FavoriteEventCount</span>
+            </button>
+            <button type="button" role="tab" aria-selected="@(!_showFavoritesOnly)" class="event-feed-tab @(!_showFavoritesOnly ? "active" : "")" @onclick="ShowEventFeed">
+                Лента
+            </button>
+        </nav>
+        @if (_eventsLoading)
+        {
+            <div class="loading-line">Загружаем афишу ДГТУ…</div>
+        }
+        else if (!string.IsNullOrWhiteSpace(_eventsError) && !_showFavoritesOnly)
+        {
+            <div class="editorial-empty">Не удалось получить афишу. Проверь подключение и повтори попытку. <button class="text-arrow" @onclick="LoadEventsAsync">Повторить ↻</button></div>
+        }
+        else if (!FeedEvents.Any())
+        {
+            <div class="editorial-empty">
+                @if (_showFavoritesOnly)
+                {
+                    <span>В избранном пока нет мероприятий. Нажми на сердечко в ленте, чтобы сохранить событие.</span>
+                }
+                else
+                {
+                    <span>По выбранным условиям событий пока нет. Измени поиск или выбери другую площадку.</span>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="event-feed-list">
+                @foreach (var ev in FeedEvents)
+                {
+                    var hasImage = ev.HasImage;
+                    var isFavorite = IsEventFavorite(ev);
+                    <article class="event-feed-post @(hasImage ? "has-cover" : "no-cover")"
+                             @onclick="() => HandleEventCardTapAsync(ev)"
+                             @ondblclick:preventDefault="true">
+                        @if (hasImage)
+                        {
+                            <img class="event-feed-cover" src="@ev.ImageUrl" alt="" loading="lazy" decoding="async" />
+                        }
+                        else
+                        {
+                            <div class="event-feed-art" aria-hidden="true"></div>
+                        }
+                        <div class="event-feed-shade"></div>
+                        @if (!string.IsNullOrWhiteSpace(ev.Url))
+                        {
+                            <a class="event-feed-source" href="@ev.Url" target="_blank" rel="noopener noreferrer" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
+                                <img src="/images/events/location.png" alt="" aria-hidden="true" />
+                                <span><strong>Мероприятие ДГТУ</strong><small>Открыть на сайте университета</small></span>
+                                <b aria-hidden="true">↗</b>
+                            </a>
+                        }
+                        <div class="event-feed-actions" aria-label="Действия с мероприятием">
+                            <div class="event-feed-favorite-group">
+                                <button type="button"
+                                        class="event-feed-action event-feed-favorite @(isFavorite ? "selected" : "")"
+                                        aria-label="@(_isDemo ? "В демо-режиме доступен только просмотр" : string.IsNullOrWhiteSpace(_userId) ? "Войти, чтобы добавить в избранное" : isFavorite ? "Убрать из избранного" : "Добавить в избранное")"
+                                        title="@(_isDemo ? "В демо-режиме доступен только просмотр" : isFavorite ? "Убрать из избранного" : "Добавить в избранное")"
+                                        aria-pressed="@isFavorite"
+                                        disabled="@_isDemo"
+                                        @onclick="() => ToggleEventFavoriteAsync(ev)"
+                                        @onclick:stopPropagation="true">
+                                    <img src="@(isFavorite ? "/images/events/heart-filled.png" : "/images/events/heart.png")" alt="" aria-hidden="true" />
+                                </button>
+                                <span class="event-feed-like-count" aria-label="@($"{GetFavoriteCount(ev)} пользователей добавили в избранное")">@GetFavoriteCount(ev)</span>
+                            </div>
+                            <button type="button" class="event-feed-action event-feed-share" aria-label="Поделиться мероприятием" title="Поделиться" @onclick="() => ShareEventAsync(ev)" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
+                                <img src="/images/events/send-data.png" alt="" aria-hidden="true" />
+                            </button>
+                        </div>
+                        <div class="event-feed-copy">
+                            <div class="event-feed-meta">
+                                <span>@ev.Category@if (ev.IsTop) { <span class="event-top-indicator"> · В топе</span> }</span>
+                                <time>@ev.DateText</time>
+                            </div>
+                            <h3>@ev.Title</h3>
+                            <p>@GetSummary(ev)</p>
+                            <div class="event-feed-bottom">
+                                <span class="event-feed-location"><img src="/images/events/location.png" alt="" aria-hidden="true" />@GetEventVenueLabel(ev)</span>
+                                <button type="button" class="event-feed-back-to-top" aria-label="Вернуться в начало страницы" title="Наверх" @onclick="ScrollToTopAsync" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
+                                    <img src="/images/events/arrow-up.png" alt="" aria-hidden="true" />
+                                </button>
+                                <button type="button" class="event-feed-details" @onclick="() => OpenEvent(ev)" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">О событии <span aria-hidden="true">↗</span></button>
+                            </div>
+                        </div>
+                    </article>
+                }
+            </div>
+        }
+    </section>
+</div>
+
+@if (_selectedEvent is not null)
+{
+    <div class="editorial-modal-backdrop" @onclick="CloseEvent">
+        <section class="editorial-modal event-detail-modal" role="dialog" aria-modal="true" aria-labelledby="event-detail-title" @onclick:stopPropagation="true">
+            <header class="event-detail-modal-header">
+                <h2 id="event-detail-title">@_selectedEvent.Title</h2>
+                <button type="button" class="modal-close" aria-label="Закрыть" @onclick="CloseEvent">×</button>
+            </header>
+            <div class="event-detail-modal-content">
+                <span class="section-index">МЕРОПРИЯТИЕ / @_selectedEvent.Category.ToUpperInvariant()@if (_selectedEvent.IsTop) { <span class="event-top-indicator"> · В топе</span> }</span>
+                <div class="event-detail-meta"><span>@_selectedEvent.DateText</span><span>@_selectedEvent.Location</span></div>
+                <p class="event-detail-description">@GetSummary(_selectedEvent)</p>
+                @if (!string.IsNullOrWhiteSpace(_selectedEvent.Body) && _selectedEvent.Body != _selectedEvent.Title)
+                {
+                    <div class="event-detail-body">@_selectedEvent.Body</div>
+                }
+                <div class="event-detail-place"><span>ЛОКАЦИЯ</span><strong>@GetCampusNameForEvent(_selectedEvent)</strong>@if (!string.Equals(GetCampusNameForEvent(_selectedEvent), GetBuildingNameForEvent(_selectedEvent), StringComparison.OrdinalIgnoreCase)){<small>@GetBuildingNameForEvent(_selectedEvent)</small>}</div>
+                @if (!string.IsNullOrWhiteSpace(_userId) && _registeredTitles.Contains(_selectedEvent.Title) && _isVerifiedStudent)
+                {
+                    <label class="event-team-seeking-optin">
+                        <input type="checkbox"
+                               checked="@_teamSeekingTitles.Contains(_selectedEvent.Title)"
+                               disabled="@_savingTeamSeeking"
+                               @onchange="args => SetTeamSeekingAsync(_selectedEvent, args)" />
+                        <span><strong>Ищу команду для этого мероприятия</strong><small>Твоя анкета появится у капитанов команд, которые набирают участников именно на это событие.</small></span>
+                    </label>
+                }
+                else if (!string.IsNullOrWhiteSpace(_userId) && _registeredTitles.Contains(_selectedEvent.Title))
+                {
+                    <div class="inline-warning">Подтверди статус студента, чтобы искать команду для этого мероприятия. <a href="/student-verification">Подтвердить статус ↗</a></div>
+                }
+                <div class="event-detail-actions">
+                    @if (!string.IsNullOrWhiteSpace(_userId) && _registeredTitles.Contains(_selectedEvent.Title))
+                    {
+                        <span class="registration-state">✓ Ты записан(а)</span>
+                        <button class="button-outline" @onclick="() => CancelRegistrationAsync(_selectedEvent)">Отменить запись</button>
+                        <a class="button-dark" href="@($"/teams?event={Uri.EscapeDataString(_selectedEvent.Title)}")">Найти команду ↗</a>
+                    }
+                    else if (_isDemo)
+                    {
+                        <small class="event-seeking-guidance">В демо-режиме доступен только просмотр мероприятий.</small>
+                    }
+                    else if (string.IsNullOrWhiteSpace(_userId))
+                    {
+                        <a class="button-dark" href="/auth/login-vk">Войти для записи ↗</a>
+                    }
+                    else
+                    {
+                        <small class="event-seeking-guidance">После записи можно отдельно включить поиск команды для этого события.</small>
+                        <button class="button-dark" @onclick="() => RegisterForEventAsync(_selectedEvent)">Записаться на мероприятие</button>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_selectedEvent.Url)) { <a class="text-arrow" href="@_selectedEvent.Url" target="_blank" rel="noopener noreferrer">Источник ДГТУ ↗</a> }
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_registrationMessage))
+                {
+                    <p class="event-registration-message" role="status">@_registrationMessage</p>
+                }
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    [SupplyParameterFromQuery(Name = "event")] public string? EventFromQuery { get; set; }
+    private sealed record CampusBuilding(string Id, string Name, int? X, int? Y);
+    private sealed record Campus(string Id, string ShortLabel, string Name, string Address, string Image, List<CampusBuilding> Buildings);
+
+    private static readonly List<Campus> Campuses =
+    [
+        new("gagarina", "01", "Площадь Гагарина 1", "Ростов-на-Дону · площадь Гагарина, 1", "/images/campus/gagarina.webp", [
+            new("main", "Площадь Гагарина 1", 880, 710),
+            new("congress", "Конгресс-холл", 1060, 600),
+            new("manege", "Манеж ДГТУ", 950, 145),
+            new("building8", "8 корпус", 800, 515),
+            new("mediapark", "Медиа парк", 1220, 520),
+            new("park", "Парк ДГТУ", 840, 350)
+        ]),
+        new("zhuravleva", "02", "Переулок Журавлёва 33", "Ростов-на-Дону · переулок Журавлёва, 33", "/images/campus/zhuravleva.webp", [
+            new("main", "Переулок Журавлёва 33", 1330, 660)
+        ]),
+        new("sovetov", "03", "ул. Страны Советов 1", "Ростов-на-Дону · улица Страны Советов, 1", "/images/campus/sovetov.webp", [
+            new("building10", "ул. Страны Советов 1", 1143, 504)
+        ])
+    ];
+
+    private List<DstuNewsItem> _events = [];
+    private List<EventVenueOverride> _venueOverrides = [];
+    private List<EventFavorite> _favoriteEvents = [];
+    private HashSet<string> _registeredTitles = [];
+    private HashSet<string> _teamSeekingTitles = [];
+    private HashSet<string> _favoriteEventKeys = new(StringComparer.Ordinal);
+    private Dictionary<string, int> _eventFavoriteCounts = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _favoriteOperationLock = new(1, 1);
+    private List<string> Categories = [];
+    private DstuNewsItem? _selectedEvent;
+    private string SelectedCampusId = "gagarina";
+    private string? SelectedBuildingId;
+    private string? _positionedCloudKey;
+    private string SearchText = "";
+    private string SelectedType = "";
+    private string _userId = "";
+    private bool _isVerifiedStudent;
+    private bool _isDemo;
+    private bool _showFavoritesOnly;
+    private string _registrationMessage = "";
+    private bool _savingTeamSeeking;
+    private string _favoriteMessage = "";
+    private string _shareFallbackUrl = "";
+    private bool _eventsLoading = true;
+    private string _eventsError = "";
+    private bool _isMobileMapOpen;
+    private bool _lastMobileMapOpen;
+    private string? _lastMapCampusId;
+    private DotNetObjectReference<Events>? _mobileMapDotNet;
+    private string? _lastEventTapKey;
+    private DateTime _lastEventTapAtUtc;
+
+    private Campus CurrentCampus => Campuses.First(c => c.Id == SelectedCampusId);
+    private int FavoriteEventCount => _favoriteEvents.Count;
+    private IEnumerable<DstuNewsItem> FavoriteFeedEvents =>
+        _favoriteEvents
+            .OrderByDescending(item => item.AddedAt)
+            .Select(ToNewsItem)
+            .Where(ev =>
+                (string.IsNullOrWhiteSpace(SelectedType) || ev.Category.Equals(SelectedType, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrWhiteSpace(SearchText) ||
+                 ev.Title.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                 ev.Location.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase)));
+    private IEnumerable<DstuNewsItem> FeedEvents => _showFavoritesOnly ? FavoriteFeedEvents : FilteredEvents;
+    private IEnumerable<DstuNewsItem> FilteredEvents
+    {
+        get
+        {
+            var search = SearchText.Trim();
+            var hasSearch = !string.IsNullOrWhiteSpace(search);
+
+            return _events
+                .Where(ev =>
+                    (!hasSearch && ev.IsTop) ||
+                    (GetCampusIdForEvent(ev) == SelectedCampusId
+                     && (string.IsNullOrWhiteSpace(SelectedType) || ev.Category.Equals(SelectedType, StringComparison.OrdinalIgnoreCase))
+                     && (!hasSearch || ev.Title.Contains(search, StringComparison.OrdinalIgnoreCase) || ev.Location.Contains(search, StringComparison.OrdinalIgnoreCase))))
+                .OrderByDescending(ev => !hasSearch && ev.IsTop);
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthStateTask is not null)
+        {
+            var state = await AuthStateTask;
+            _isDemo = DemoMode.IsDemo(state.User);
+            var email = state.User.Identity?.Name;
+            if (!string.IsNullOrWhiteSpace(email))
+            {
+                var user = await Db.Users.Include(item => item.Profile).FirstOrDefaultAsync(item => item.Email == email);
+                _userId = user?.Id ?? "";
+                _isVerifiedStudent = user?.Profile?.IsVerifiedStudent == true;
+                if (!string.IsNullOrWhiteSpace(_userId))
+                {
+                    _registeredTitles = (await Db.EventRegistrations.Where(r => r.UserId == _userId).Select(r => r.EventTitle).ToListAsync()).ToHashSet(StringComparer.Ordinal);
+                    _teamSeekingTitles = (await Db.EventRegistrations
+                        .Where(r => r.UserId == _userId && r.IsSeekingTeam)
+                        .Select(r => r.EventTitle)
+                        .ToListAsync())
+                        .ToHashSet(StringComparer.Ordinal);
+                    _favoriteEvents = await Db.EventFavorites
+                        .Where(favorite => favorite.UserId == _userId)
+                        .OrderByDescending(favorite => favorite.AddedAt)
+                        .ToListAsync();
+                    _favoriteEventKeys = _favoriteEvents
+                        .Select(favorite => favorite.EventKey)
+                        .ToHashSet(StringComparer.Ordinal);
+                }
+            }
+        }
+        await LoadFavoriteCountsAsync();
+        await LoadEventsAsync();
+        OpenRequestedEventFromQuery();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _mobileMapDotNet = DotNetObjectReference.Create(this);
+            await TryInvokeMapJsAsync("degaCampusMap.initializeMobileOverlay", _mobileMapDotNet);
+        }
+
+        if (_isMobileMapOpen != _lastMobileMapOpen)
+        {
+            _lastMobileMapOpen = _isMobileMapOpen;
+            await TryInvokeMapJsAsync(_isMobileMapOpen
+                ? "degaCampusMap.openMobileOverlay"
+                : "degaCampusMap.closeMobileOverlay");
+        }
+
+        if (SelectedCampusId != _lastMapCampusId)
+        {
+            _lastMapCampusId = SelectedCampusId;
+            await TryInvokeMapJsAsync("degaCampusMap.ensureMapCanvas");
+            if (_isMobileMapOpen)
+                await TryInvokeMapJsAsync("degaCampusMap.fitMobileMapToFrame");
+        }
+
+        var cloudKey = SelectedBuildingId is null ? null : $"{SelectedCampusId}/{SelectedBuildingId}";
+        if (cloudKey != _positionedCloudKey)
+        {
+            _positionedCloudKey = cloudKey;
+            if (cloudKey is not null)
+                await TryInvokeMapJsAsync("degaCampusMap.positionEventCloud");
+        }
+    }
+
+    private void OpenMobileMap() => _isMobileMapOpen = true;
+    private void CloseMobileMap() => _isMobileMapOpen = false;
+
+    [JSInvokable]
+    public Task CloseMobileMapFromHistory() => InvokeAsync(() =>
+    {
+        if (_isMobileMapOpen)
+        {
+            _isMobileMapOpen = false;
+            StateHasChanged();
+        }
+    });
+
+    // Map enhancements are optional: a failed JS call must not terminate the Blazor circuit,
+    // otherwise every interactive control on the page becomes unresponsive.
+    private async Task TryInvokeMapJsAsync(string identifier, params object?[] args)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync(identifier, args);
+        }
+        catch (Microsoft.JSInterop.JSDisconnectedException)
+        {
+            // The user navigated away or the interactive circuit has already disconnected.
+        }
+        catch (JSException ex)
+        {
+            Logger.LogError(ex, "Map JavaScript call {Identifier} failed", identifier);
+        }
+    }
+
+    private Task ZoomMapInAsync() => TryInvokeMapJsAsync("degaCampusMap.zoomMobileMap", 1.25);
+    private Task ZoomMapOutAsync() => TryInvokeMapJsAsync("degaCampusMap.zoomMobileMap", 0.8);
+    private Task ResetMapViewAsync() => TryInvokeMapJsAsync("degaCampusMap.resetMobileMapView");
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_mobileMapDotNet is null) return;
+
+        await TryInvokeMapJsAsync("degaCampusMap.disposeMobileOverlay");
+
+        _mobileMapDotNet.Dispose();
+    }
+
+    private async Task LoadEventsAsync()
+    {
+        _eventsLoading = true;
+        _eventsError = "";
+        try
+        {
+            _events = await NewsService.GetUpcomingEventsAsync();
+            _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
+            Categories = _events.Select(e => e.Category).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
+        }
+        catch (Exception ex)
+        {
+            _eventsError = ex.Message;
+        }
+        finally { _eventsLoading = false; }
+    }
+
+    private void SelectCampus(string campusId)
+    {
+        SelectedCampusId = campusId;
+        SelectedBuildingId = null;
+    }
+
+    private void ShowFavoriteEvents() => _showFavoritesOnly = true;
+    private void ShowEventFeed() => _showFavoritesOnly = false;
+
+    private void ToggleBuilding(string id) => SelectedBuildingId = SelectedBuildingId == id ? null : id;
+    private void CloseMapPopup() => SelectedBuildingId = null;
+    private int GetCampusEventCount(string campusId) => _events.Count(e => IsCampusEvent(e) && GetCampusIdForEvent(e) == campusId);
+    private static string PercentX(int x) => (x / 1920d * 100d).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+    private static string PercentY(int y) => (y / 1080d * 100d).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+
+    private List<DstuNewsItem> GetEventsForBuilding(CampusBuilding building) => _events
+        .Where(ev => IsCampusEvent(ev) && GetCampusIdForEvent(ev) == SelectedCampusId && GetBuildingIdForEvent(ev) == building.Id)
+        .ToList();
+
+    private bool IsCampusEvent(DstuNewsItem ev)
+    {
+        if (_venueOverrides.Any(item => item.EventTitle == ev.Title))
+            return true;
+
+        var location = ev.Location.ToLowerInvariant();
+        return location.Contains("гагарина")
+            || location.Contains("дгту")
+            || location.Contains("корпус")
+            || location.Contains("8-")
+            || location.Contains("конгресс")
+            || location.Contains("манеж")
+            || location.Contains("медиа парк")
+            || location.Contains("медиапарк")
+            || location.Contains("журавл")
+            || location.Contains("страны советов");
+    }
+
+    private string GetCampusIdForEvent(DstuNewsItem ev)
+    {
+        var manual = _venueOverrides.FirstOrDefault(x => x.EventTitle == ev.Title);
+        if (manual is not null) return manual.CampusId;
+        var value = (ev.Location + " " + ev.Title + " " + ev.Body).ToLowerInvariant();
+        if (value.Contains("журавл")) return "zhuravleva";
+        if (value.Contains("страны советов") || value.Contains("10 корпус")) return "sovetov";
+        return "gagarina";
+    }
+
+    private string GetBuildingIdForEvent(DstuNewsItem ev)
+    {
+        var manual = _venueOverrides.FirstOrDefault(x => x.EventTitle == ev.Title);
+        if (manual is not null) return manual.BuildingId;
+        var value = (ev.Location + " " + ev.Title + " " + ev.Body).ToLowerInvariant();
+        if (GetCampusIdForEvent(ev) == "zhuravleva") return "main";
+        if (GetCampusIdForEvent(ev) == "sovetov") return "building10";
+        if (value.Contains("конгресс")) return "congress";
+        if (value.Contains("манеж") || value.Contains("легкоатлет")) return "manege";
+        if (value.Contains("8-")) return "building8";
+        if (value.Contains("8 корпус") || value.Contains("корпус № 8") || value.Contains("корпус 8")) return "building8";
+        if (value.Contains("медиа парк") || value.Contains("медиапарк")) return "mediapark";
+        return "main";
+    }
+
+    private string GetCampusNameForEvent(DstuNewsItem ev) => IsCampusEvent(ev)
+        ? Campuses.FirstOrDefault(c => c.Id == GetCampusIdForEvent(ev))?.Name ?? "Площадка ДГТУ"
+        : ev.Location;
+
+    private string GetEventVenueLabel(DstuNewsItem ev)
+    {
+        if (!IsCampusEvent(ev))
+            return ev.Location;
+
+        var campusName = GetCampusNameForEvent(ev);
+        var buildingName = GetBuildingNameForEvent(ev);
+        return string.Equals(campusName, buildingName, StringComparison.OrdinalIgnoreCase)
+            ? campusName
+            : $"{campusName} · {buildingName}";
+    }
+
+    private string GetBuildingNameForEvent(DstuNewsItem ev)
+    {
+        if (!IsCampusEvent(ev))
+            return ev.Location;
+
+        var campus = Campuses.FirstOrDefault(c => c.Id == GetCampusIdForEvent(ev));
+        return campus?.Buildings.FirstOrDefault(b => b.Id == GetBuildingIdForEvent(ev))?.Name ?? "Корпус ДГТУ";
+    }
+
+    private static string GetSummary(DstuNewsItem ev)
+    {
+        var body = ev.Body?.Trim() ?? "";
+        if (body.Length == 0 || body.Equals(ev.Title, StringComparison.OrdinalIgnoreCase) || body.Contains(ev.DateText, StringComparison.OrdinalIgnoreCase))
+            return "Подробности мероприятия доступны в официальной афише ДГТУ.";
+        return body.Length > 420 ? body[..420] + "…" : body;
+    }
+
+    private void OpenEvent(DstuNewsItem ev)
+    {
+        // Keep the map and afisha in sync: selecting a card focuses the matching campus/building.
+        _registrationMessage = "";
+        _selectedEvent = ev;
+        if (!IsCampusEvent(ev))
+        {
+            SelectedBuildingId = null;
+            return;
+        }
+
+        SelectedCampusId = GetCampusIdForEvent(ev);
+        SelectedBuildingId = GetBuildingIdForEvent(ev);
+    }
+
+    private static string GetFavoriteEventKey(DstuNewsItem ev)
+    {
+        var eventKey = ev.AdminKey ?? ev.Url;
+        if (string.IsNullOrWhiteSpace(eventKey))
+            eventKey = ev.Title;
+
+        return eventKey.Trim().ToUpperInvariant();
+    }
+
+    private static DstuNewsItem ToNewsItem(EventFavorite favorite) =>
+        new(
+            favorite.Title,
+            favorite.Category,
+            favorite.DateText,
+            favorite.Url,
+            favorite.ImageUrl,
+            favorite.Location,
+            AdminKey: favorite.EventKey)
+        {
+            IsTop = favorite.IsTop
+        };
+
+    private bool IsEventFavorite(DstuNewsItem ev) =>
+        _favoriteEventKeys.Contains(GetFavoriteEventKey(ev));
+
+    private Task HandleEventCardTapAsync(DstuNewsItem ev)
+    {
+        var eventKey = GetFavoriteEventKey(ev);
+        var now = DateTime.UtcNow;
+        if (string.Equals(_lastEventTapKey, eventKey, StringComparison.Ordinal) &&
+            now - _lastEventTapAtUtc <= TimeSpan.FromMilliseconds(500))
+        {
+            _lastEventTapKey = null;
+            _lastEventTapAtUtc = default;
+            return ToggleEventFavoriteAsync(ev);
+        }
+
+        _lastEventTapKey = eventKey;
+        _lastEventTapAtUtc = now;
+        OpenEvent(ev);
+        return Task.CompletedTask;
+    }
+
+    private int GetFavoriteCount(DstuNewsItem ev) =>
+        _eventFavoriteCounts.TryGetValue(GetFavoriteEventKey(ev), out var count) ? count : 0;
+
+    private async Task LoadFavoriteCountsAsync()
+    {
+        var counts = await Db.EventFavorites
+            .AsNoTracking()
+            .GroupBy(favorite => favorite.EventKey)
+            .Select(group => new { EventKey = group.Key, Count = group.Count() })
+            .ToListAsync();
+        _eventFavoriteCounts = counts.ToDictionary(item => item.EventKey, item => item.Count, StringComparer.Ordinal);
+    }
+
+    private string GetEventShareUrl(DstuNewsItem ev) =>
+        !string.IsNullOrWhiteSpace(ev.Url)
+            ? ev.Url
+            : Nav.ToAbsoluteUri($"/events?event={Uri.EscapeDataString(ev.Title)}").ToString();
+
+    private async Task ShareEventAsync(DstuNewsItem ev)
+    {
+        var url = GetEventShareUrl(ev);
+        _favoriteMessage = "";
+        _shareFallbackUrl = "";
+
+        try
+        {
+            var result = await JS.InvokeAsync<string>("degaShareEvent", ev.Title, url);
+            if (result == "shared")
+                _favoriteMessage = "Ссылка на мероприятие отправлена.";
+            else if (result == "copied")
+                _favoriteMessage = "Ссылка на мероприятие скопирована.";
+            else if (result == "unavailable")
+            {
+                _favoriteMessage = "Не удалось открыть меню обмена. Скопируй или открой ссылку:";
+                _shareFallbackUrl = url;
+            }
+        }
+        catch (JSException ex)
+        {
+            Logger.LogWarning(ex, "Could not share event {EventTitle}", ev.Title);
+            _favoriteMessage = "Не удалось поделиться автоматически. Ссылка на мероприятие:";
+            _shareFallbackUrl = url;
+        }
+    }
+
+    private async Task ToggleEventFavoriteAsync(DstuNewsItem ev)
+    {
+        _shareFallbackUrl = "";
+        if (_isDemo)
+        {
+            _favoriteMessage = "В демо-режиме доступен только просмотр мероприятий.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_userId))
+        {
+            Nav.NavigateTo("/auth/login-vk");
+            return;
+        }
+
+        var eventKey = GetFavoriteEventKey(ev);
+        await _favoriteOperationLock.WaitAsync();
+        try
+        {
+            _favoriteMessage = "";
+            var favorite = await Db.EventFavorites.FirstOrDefaultAsync(item =>
+                item.UserId == _userId && item.EventKey == eventKey);
+            if (favorite is not null)
+            {
+                Db.EventFavorites.Remove(favorite);
+                await Db.SaveChangesAsync();
+                _favoriteEventKeys.Remove(eventKey);
+                _favoriteEvents.RemoveAll(item => item.EventKey == eventKey);
+                UpdateFavoriteCount(eventKey, -1);
+            }
+            else
+            {
+                var newFavorite = CreateEventFavorite(ev, eventKey);
+                Db.EventFavorites.Add(newFavorite);
+                await Db.SaveChangesAsync();
+                _favoriteEventKeys.Add(eventKey);
+                _favoriteEvents.Add(newFavorite);
+                UpdateFavoriteCount(eventKey, 1);
+            }
+        }
+        finally
+        {
+            _favoriteOperationLock.Release();
+        }
+    }
+
+
+    private EventFavorite CreateEventFavorite(DstuNewsItem ev, string eventKey) => new()
+    {
+        UserId = _userId,
+        EventKey = eventKey,
+        Title = ev.Title,
+        Category = ev.Category,
+        DateText = ev.DateText,
+        Url = ev.Url,
+        ImageUrl = ev.ImageUrl,
+        Location = ev.Location,
+        IsTop = ev.IsTop
+    };
+
+    private void UpdateFavoriteCount(string eventKey, int adjustment)
+    {
+        var count = _eventFavoriteCounts.GetValueOrDefault(eventKey) + adjustment;
+        if (count <= 0)
+            _eventFavoriteCounts.Remove(eventKey);
+        else
+            _eventFavoriteCounts[eventKey] = count;
+    }
+
+    private void OpenRequestedEventFromQuery()
+    {
+        if (string.IsNullOrWhiteSpace(EventFromQuery))
+            return;
+
+        var requestedTitle = EventFromQuery.Trim();
+        SearchText = requestedTitle;
+        var requestedEvent = _events.FirstOrDefault(ev =>
+            ev.Title.Equals(requestedTitle, StringComparison.OrdinalIgnoreCase));
+        if (requestedEvent is not null)
+            OpenEvent(requestedEvent);
+    }
+
+    private void CloseEvent() => _selectedEvent = null;
+
+    private Task ScrollToTopAsync() => JS.InvokeVoidAsync("window.degaFeed.scrollToTop").AsTask();
+
+    private async Task RegisterForEventAsync(DstuNewsItem ev)
+    {
+        if (_isDemo)
+        {
+            _registrationMessage = "В демо-режиме доступен только просмотр мероприятий.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_userId))
+        {
+            Nav.NavigateTo("/auth/login-vk");
+            return;
+        }
+        if (_registeredTitles.Contains(ev.Title)) return;
+        Db.EventRegistrations.Add(new EventRegistration { UserId = _userId, EventTitle = ev.Title, EventDateText = ev.DateText });
+        await Db.SaveChangesAsync();
+        _registeredTitles.Add(ev.Title);
+        await PushNotifications.SendAsync(
+            _userId,
+            "Запись на мероприятие подтверждена",
+            $"Вы записаны на «{ev.Title}». Дата: {ev.DateText}.",
+            "/events");
+    }
+
+    private async Task SetTeamSeekingAsync(DstuNewsItem ev, ChangeEventArgs args)
+    {
+        if (_isDemo)
+            return;
+        if (!_isVerifiedStudent ||
+            !await Db.UserProfiles.AnyAsync(profile => profile.UserId == _userId && profile.IsVerifiedStudent))
+        {
+            _registrationMessage = "Подтверди статус студента, чтобы искать команду для этого мероприятия.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_userId) || !_registeredTitles.Contains(ev.Title))
+        {
+            _registrationMessage = "Сначала запишись на мероприятие, чтобы искать команду для него.";
+            return;
+        }
+
+        if (args.Value is not bool isSeeking)
+        {
+            _registrationMessage = "Не удалось изменить настройку поиска команды.";
+            return;
+        }
+
+        _savingTeamSeeking = true;
+        _registrationMessage = "";
+        try
+        {
+            var registration = await Db.EventRegistrations
+                .FirstOrDefaultAsync(item => item.UserId == _userId && item.EventTitle == ev.Title);
+            if (registration is null)
+            {
+                _registeredTitles.Remove(ev.Title);
+                _teamSeekingTitles.Remove(ev.Title);
+                _registrationMessage = "Запись на мероприятие не найдена. Запишись на него ещё раз.";
+                return;
+            }
+
+            registration.IsSeekingTeam = isSeeking;
+            await Db.SaveChangesAsync();
+            if (isSeeking)
+                _teamSeekingTitles.Add(ev.Title);
+            else
+                _teamSeekingTitles.Remove(ev.Title);
+
+            _registrationMessage = isSeeking
+                ? "Твоя анкета будет показана тем, кто ищет участников для этого мероприятия."
+                : "Ты больше не отображаешься в поиске команд для этого мероприятия.";
+        }
+        catch (DbUpdateException ex)
+        {
+            Logger.LogError(ex, "Failed to update team-seeking preference for event {EventTitle} and user {UserId}", ev.Title, _userId);
+            _registrationMessage = "Не удалось сохранить настройку. Попробуй ещё раз.";
+        }
+        finally
+        {
+            _savingTeamSeeking = false;
+        }
+    }
+
+    private async Task CancelRegistrationAsync(DstuNewsItem ev)
+    {
+        if (_isDemo || string.IsNullOrWhiteSpace(_userId)) return;
+        var registration = await Db.EventRegistrations.FirstOrDefaultAsync(r => r.UserId == _userId && r.EventTitle == ev.Title);
+        if (registration is null) return;
+        Db.EventRegistrations.Remove(registration);
+        await Db.SaveChangesAsync();
+        _registeredTitles.Remove(ev.Title);
+        _teamSeekingTitles.Remove(ev.Title);
+        await PushNotifications.SendAsync(
+            _userId,
+            "Запись отменена",
+            $"Запись на мероприятие «{ev.Title}» отменена.",
+            "/events");
+    }
+}
+
+

@@ -1,0 +1,125 @@
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@inject NavigationManager Nav
+@inject IDbContextFactory<ApplicationDbContext> DbFactory
+@implements IDisposable
+
+<header class="site-header">
+    <div class="site-header-inner">
+        <a href="/" class="site-brand" aria-label="DEGA.TEAM — главная">
+            <span class="site-brand-name">dega.team</span>
+            <span class="site-brand-university">ДГТУ</span>
+        </a>
+        <nav class="site-nav" aria-label="Основная навигация">
+            @foreach (var item in _items)
+            {
+                <a href="@item.Url" class="@(IsActive(item.Url) ? "is-active" : "")" aria-label="@item.Title" title="@item.Title">
+                    <img class="site-nav-icon" src="@item.Icon" alt="" aria-hidden="true" width="25" height="25" />
+                    <span class="site-nav-label">@item.Title</span>
+                </a>
+            }
+        </nav>
+        <div class="site-header-actions">
+            <a href="/search" class="site-header-circle site-search-button" aria-label="Поиск" title="Поиск">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <circle cx="10.8" cy="10.8" r="6.3"></circle>
+                    <path d="m15.5 15.5 4.2 4.2"></path>
+                </svg>
+            </a>
+            <button type="button" class="theme-toggle" aria-label="Включить тёмную тему" title="Включить тёмную тему" aria-pressed="false" onclick="window.degaTheme.toggle()">
+                <span aria-hidden="true">☾</span>
+            </button>
+            <AuthorizeView>
+                <Authorized Context="auth">
+                    @if (auth.User.IsInRole("Demo"))
+                    {
+                        <span class="demo-mode-badge">Демо · просмотр</span>
+                        <form method="post" action="/auth/logout" class="site-logout-form demo-logout-form"><button type="submit">Выйти</button></form>
+                    }
+                    else
+                    {
+                        <a href="/notifications" class="site-header-circle site-notifications" aria-label="@GetNotificationLabel(_unreadNotificationCount)" title="@GetNotificationLabel(_unreadNotificationCount)">
+                            <img src="/images/notification-bell.png" alt="" />
+                            @if (_unreadNotificationCount > 0)
+                            {
+                                <span class="notification-badge" aria-hidden="true">@GetNotificationBadge(_unreadNotificationCount)</span>
+                            }
+                        </a>
+                        <a href="/profile" class="site-account">@GetShortName(auth.User.Identity?.Name)</a>
+                        <form method="post" action="/auth/logout" class="site-logout-form"><button type="submit">Выйти</button></form>
+                    }
+                </Authorized>
+                <NotAuthorized>
+                    <a href="/auth/login-vk" class="site-login-button">Войти через VK ID <span>↗</span></a>
+                </NotAuthorized>
+            </AuthorizeView>
+        </div>
+    </div>
+</header>
+
+@code {
+    private sealed record NavItem(string Title, string Url, string Icon);
+    private readonly List<NavItem> _items =
+    [
+        new("Главная", "/", "/images/navigation/home.png"),
+        new("Афиша", "/events", "/images/navigation/events.png"),
+        new("Команды", "/teams", "/images/navigation/teams.png"),
+        new("Движения", "/movements", "/images/navigation/movements.png"),
+        new("Профиль", "/profile", "/images/navigation/profile.png")
+    ];
+    private int _unreadNotificationCount;
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        await LoadUnreadNotificationCountAsync();
+    }
+
+    private async Task LoadUnreadNotificationCountAsync()
+    {
+        var state = AuthStateTask is null ? null : await AuthStateTask;
+        var email = state?.User.Identity?.Name;
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            _unreadNotificationCount = 0;
+            return;
+        }
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var userId = await db.Users
+            .Where(user => user.Email == email)
+            .Select(user => user.Id)
+            .FirstOrDefaultAsync();
+        _unreadNotificationCount = string.IsNullOrWhiteSpace(userId)
+            ? 0
+            : await db.Notifications.CountAsync(notification =>
+                notification.UserId == userId && !notification.IsRead);
+    }
+
+    private bool IsActive(string url)
+    {
+        var path = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].Trim('/');
+        if (path == "/") return url == "/";
+        return url != "/" && (path.Equals(url, StringComparison.OrdinalIgnoreCase) || path.StartsWith(url + "/", StringComparison.OrdinalIgnoreCase));
+    }
+    private static string GetShortName(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return "Профиль";
+        var name = email.Split('@')[0].Replace('.', ' ').Replace('_', ' ');
+        return name.Length > 18 ? name[..18] + "…" : name;
+    }
+    private static string GetNotificationLabel(int count) =>
+        count == 0 ? "Уведомления" : $"Уведомления: {count} непрочитанных";
+    private static string GetNotificationBadge(int count) => count > 9 ? "9+" : count.ToString();
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) =>
+        _ = InvokeAsync(async () =>
+        {
+            await LoadUnreadNotificationCountAsync();
+            StateHasChanged();
+        });
+
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+}

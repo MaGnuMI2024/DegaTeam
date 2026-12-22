@@ -1,0 +1,111 @@
+@page "/"
+@using Dega.Team.WebApp.Integrations.University
+@inject IDstuNewsService NewsService
+@rendermode InteractiveServer
+
+<div class="home-editorial">
+    <section class="home-hero">
+        <div class="hero-copy">
+            <h1>Студенческое<br />сообщество ДГТУ</h1>
+            <p>Узнавайте, что происходит в университете, находите команду и воплощайте свои идеи.</p>
+            <div class="hero-cta-row">
+                <a class="button-dark" href="/events">Открыть афишу <span>↗</span></a>
+                <a class="button-light" href="/teams">Найти команду <span>↗</span></a>
+            </div>
+        </div>
+        <div class="hero-phrase-marquee" role="img" aria-label="dega.team. Твои идеи. Твои проекты. Твой следующий шаг.">
+            @foreach (var lane in _heroPhraseLanes)
+            {
+                <div class="hero-phrase-lane" style="@($"--lane-color:{lane.Color};--lane-font-size:{lane.FontSize}px;--marquee-duration:{lane.DurationSeconds}s")">
+                    <div class="hero-phrase-track">
+                        @for (var copy = 0; copy < 2; copy++)
+                        {
+                            <div class="hero-phrase-group" aria-hidden="true">
+                                @foreach (var phrase in lane.Phrases)
+                                {
+                                    <span>@phrase</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+            <div class="hero-static-wordmark" aria-hidden="true">
+                <span class="hero-static-wordmark-blur"></span>
+                <span class="hero-static-wordmark-text">DEGA.TEAM</span>
+            </div>
+        </div>
+    </section>
+
+    <section class="home-feature-strip" aria-label="Возможности DEGA.TEAM">
+        <a class="home-feature-link" href="/events"><span class="section-index">01 / СОБЫТИЯ</span><strong>Участвуй</strong><p>Находи интересные мероприятия ДГТУ и записывайся на участие.</p></a>
+        <a class="home-feature-link" href="/teams"><span class="section-index">02 / КОМАНДЫ</span><strong>Создавай</strong><p>Собирай команду под идею, проект или университетское событие.</p></a>
+        <a class="home-feature-link" href="/movements"><span class="section-index">03 / ДВИЖЕНИЯ</span><strong>Присоединяйся</strong><p>Находи студенческие объединения и становись частью университетского сообщества.</p></a>
+    </section>
+
+    <section class="home-news-section">
+        <div class="section-heading-row">
+            <div><h2>Новости ДГТУ</h2><p>Последние новости университета из официальной ленты.</p></div>
+            <a class="button-light" href="/search">Искать новости <span>↗</span></a>
+        </div>
+        @if (_newsLoading)
+        {
+            <div class="loading-line">Загружаем новости университета…</div>
+        }
+        else if (_news.Count == 0)
+        {
+            <div class="editorial-empty compact">Лента новостей временно недоступна. Попробуй обновить страницу позже.</div>
+        }
+        else
+        {
+            <div class="home-news-layout">
+                <article class="home-news-feature">
+                    <div class="home-news-feature-top"><span>DEGA.TEAM / ДГТУ</span><span>НОВОСТЬ 01</span></div>
+                    <div class="home-news-feature-content"><span>@_news[0].Category · @_news[0].DateText</span><h3>@_news[0].Title</h3><p>@(_news[0].Body.Length > 240 ? _news[0].Body[..240] + "…" : _news[0].Body)</p><a href="@_news[0].Url" target="_blank" rel="noopener noreferrer">Открыть публикацию ДГТУ ↗</a></div>
+                </article>
+                <div class="home-news-list">
+                    @foreach (var item in _news.Skip(1).Take(5))
+                    {
+                        <a class="home-news-item" href="@item.Url" target="_blank" rel="noopener noreferrer"><span>@item.Category</span><time>@item.DateText</time><strong>@item.Title</strong><b>↗</b></a>
+                    }
+                </div>
+            </div>
+        }
+    </section>
+
+</div>
+
+@code {
+    private List<DstuNewsItem> _news = [];
+    private bool _newsLoading = true;
+    private static readonly string[] HeroPhrases = ["dega.team", "твои идеи", "твои проекты", "твой следующий шаг"];
+    private static readonly string[] HeroLayerColors =
+    [
+        "var(--hero-lane-1)", "var(--hero-lane-2)", "var(--hero-lane-3)",
+        "var(--hero-lane-4)", "var(--hero-lane-5)", "var(--hero-lane-6)"
+    ];
+    private static readonly int[] HeroLayerFontSizes = [64, 55, 46, 37, 29, 22];
+    private List<HeroPhraseLane> _heroPhraseLanes = [];
+
+    protected override void OnInitialized()
+    {
+        var random = new Random();
+        _heroPhraseLanes = HeroLayerColors.Select((color, index) => new HeroPhraseLane(
+            color,
+            HeroLayerFontSizes[index],
+            random.Next(34, 57),
+            Enumerable.Range(0, 16)
+                .Select(_ => HeroPhrases[random.Next(HeroPhrases.Length)])
+                .ToList()))
+            .ToList();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { _news = await NewsService.GetLatestNewsAsync(); }
+        catch { _news = []; }
+        finally { _newsLoading = false; }
+    }
+
+    private sealed record HeroPhraseLane(string Color, int FontSize, int DurationSeconds, List<string> Phrases);
+}

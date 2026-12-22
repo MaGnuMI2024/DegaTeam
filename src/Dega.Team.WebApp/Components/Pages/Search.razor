@@ -1,0 +1,185 @@
+@page "/search"
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@inject ApplicationDbContext Db
+@inject IDstuNewsService NewsService
+@inject NavigationManager Nav
+@rendermode InteractiveServer
+@implements IDisposable
+
+<div class="search-editorial">
+    <div class="section-heading-row">
+        <div><span class="section-index">DEGA.TEAM / ПОИСК</span><h1>Найди нужное.</h1><p>Поиск по университетской афише и новостям ДГТУ.</p></div>
+    </div>
+    <div class="editorial-search-bar">
+        <input class="editorial-input" maxlength="80" aria-label="Поисковый запрос" value="@_query" @oninput="HandleQueryInputAsync" placeholder="Название мероприятия или новость" />
+    </div>
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="notice-line">@_error</div>
+    }
+    else if (_loading)
+    {
+        <div class="loading-line">Ищем в афише и ленте ДГТУ…</div>
+    }
+    else if (_query.Trim().Length >= 2 && _events.Count + _news.Count + _teams.Count == 0)
+    {
+        <div class="editorial-empty compact">По запросу «@_query» ничего не найдено.</div>
+    }
+    @if (_events.Count > 0)
+    {
+        <section class="search-editorial-section">
+            <div class="search-section-heading"><span class="section-index">01 / АФИША</span><h2>Мероприятия</h2></div>
+            <div class="afisha-grid">
+                @foreach (var ev in _events)
+                {
+                    var hasImage = ev.HasImage;
+                    <article class="afisha-card afisha-card-clickable @(hasImage ? "afisha-card-with-image" : "")" @onclick='() => Nav.NavigateTo("/events")'>
+                        @if (hasImage)
+                        {
+                            <img class="afisha-card-image" src="@ev.ImageUrl" alt="@ev.Title" loading="lazy" decoding="async" />
+                        }
+                        <div class="afisha-card-top"><span>@ev.Category@if (ev.IsTop) { <span class="event-top-indicator"> · В топе</span> }</span><span>@ev.DateText</span></div>
+                        <h3>@ev.Title</h3>
+                        <p class="afisha-location">@ev.Location</p>
+                        <p class="afisha-summary">@ev.Body</p>
+                        <a class="text-arrow" href="/events" @onclick:stopPropagation="true">Открыть карту и афишу ↗</a>
+                    </article>
+                }
+            </div>
+        </section>
+    }
+    @if (_news.Count > 0)
+    {
+        <section class="search-editorial-section">
+            <div class="search-section-heading"><span class="section-index">02 / РЕДАКЦИЯ</span><h2>Новости ДГТУ</h2></div>
+            <div class="search-news-list">
+                @foreach (var item in _news)
+                {
+                    <a class="search-news-item" href="@item.Url" target="_blank" rel="noopener noreferrer"><span>@item.Category</span><time>@item.DateText</time><strong>@item.Title</strong><b>↗</b></a>
+                }
+            </div>
+        </section>
+    }
+    @if (!string.IsNullOrWhiteSpace(_query) && _isAuthenticated && _teams.Count > 0)
+    {
+        <section class="search-editorial-section">
+            <div class="search-section-heading"><span class="section-index">03 / СООБЩЕСТВО</span><h2>Команды</h2></div>
+            <div class="teams-grid">
+                @foreach (var team in _teams)
+                {
+                    <article class="team-card team-card-clickable" @onclick='() => Nav.NavigateTo("/teams")'><div class="team-card-top"><span class="team-event-tag">@team.EventTitle</span><span class="team-open-tag @(team.IsOpen ? "open" : "closed")">@(team.IsOpen ? "Ищут участников" : "Набор закрыт")</span></div><h3>@team.Name</h3><p>@team.Description</p><a class="text-arrow" href="/teams" @onclick:stopPropagation="true">Открыть каталог команд ↗</a></article>
+                }
+            </div>
+        </section>
+    }
+    @if (!string.IsNullOrWhiteSpace(_query) && !_isAuthenticated)
+    {
+        <section class="search-team-gate"><span class="section-index">03 / СООБЩЕСТВО</span><h2>Ищешь команду?</h2><p>Каталог команд и профили участников доступны после входа в учётную запись.</p><a href="/auth/login-vk" class="button-dark">Войти через VK ID ↗</a></section>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    [SupplyParameterFromQuery(Name = "q")] public string? Query { get; set; }
+    private string _query = "";
+    private bool _loading;
+    private bool _isAuthenticated;
+    private string _error = "";
+    private int _searchVersion;
+    private CancellationTokenSource? _searchDelay;
+    private List<Team> _teams = [];
+    private List<DstuNewsItem> _events = [];
+    private List<DstuNewsItem> _news = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = AuthStateTask is null ? null : await AuthStateTask;
+        _isAuthenticated = state?.User.Identity?.IsAuthenticated == true;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Query != _query)
+        {
+            _query = Query ?? "";
+            await QueueSearchAsync(_query);
+        }
+    }
+
+    private Task HandleQueryInputAsync(ChangeEventArgs args) =>
+        QueueSearchAsync(args.Value?.ToString() ?? "");
+
+    private async Task QueueSearchAsync(string query)
+    {
+        _query = query.Length > 80 ? query[..80] : query;
+        var term = _query.Trim();
+        var version = ++_searchVersion;
+        _searchDelay?.Cancel();
+        _searchDelay?.Dispose();
+        _searchDelay = null;
+        _events = [];
+        _news = [];
+        _teams = [];
+        _error = "";
+
+        if (term.Length < 2)
+        {
+            _loading = false;
+            return;
+        }
+
+        var delay = new CancellationTokenSource();
+        _searchDelay = delay;
+        _loading = true;
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(350), delay.Token);
+            if (version == _searchVersion)
+                await SearchAsync(term, version);
+        }
+        catch (OperationCanceledException) when (delay.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task SearchAsync(string term, int version)
+    {
+        var pattern = $"%{term}%";
+        try
+        {
+            if (_isAuthenticated)
+                _teams = await Db.Teams.Where(t => t.IsOpen &&
+                    (EF.Functions.Like(t.Name, pattern) || EF.Functions.Like(t.Description, pattern) ||
+                     EF.Functions.Like(t.EventTitle, pattern) || EF.Functions.Like(t.RequiredRolesJson, pattern)))
+                    .Take(20).ToListAsync();
+            else _teams = [];
+
+            var allEvents = await NewsService.GetUpcomingEventsAsync();
+            var events = allEvents.Where(n => n.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                (n.Body ?? "").Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                n.Location.Contains(term, StringComparison.OrdinalIgnoreCase)).Take(20).ToList();
+            var allNews = await NewsService.GetLatestNewsAsync();
+            var news = allNews.Where(n => n.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                (n.Body ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)).Take(20).ToList();
+            if (version != _searchVersion) return;
+            _events = events; _news = news;
+        }
+        catch
+        {
+            if (version == _searchVersion) _error = "Не удалось получить результаты. Проверь подключение к интернету и попробуй ещё раз.";
+        }
+        finally
+        {
+            if (version == _searchVersion) _loading = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _searchDelay?.Cancel();
+        _searchDelay?.Dispose();
+    }
+}

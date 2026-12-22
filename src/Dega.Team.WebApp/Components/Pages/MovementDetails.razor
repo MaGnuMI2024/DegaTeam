@@ -1,0 +1,173 @@
+@page "/movements/{MovementId:int}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using System.Security.Claims
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject IDbContextFactory<ApplicationDbContext> DbFactory
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject MovementWorkflowService Workflow
+@rendermode InteractiveServer
+
+<div class="movement-detail-page">
+    <a class="text-arrow" href="/movements">← Все движения</a>
+    @if (_isLoading)
+    {
+        <div class="editorial-empty compact">Загружаем карточку…</div>
+    }
+    else if (_movement is null)
+    {
+        <div class="editorial-empty compact">Организация не найдена или ещё не опубликована.</div>
+    }
+    else
+    {
+        <article class="movement-detail-card">
+            @if (!string.IsNullOrWhiteSpace(_movement.ImageUrl))
+            {
+                <img class="movement-detail-image" src="@_movement.ImageUrl" alt="" />
+            }
+            <div class="movement-detail-heading">
+                <span class="section-index">@_movement.Type</span>
+                <h1>@_movement.Name</h1>
+                <p>@_movement.Summary</p>
+            </div>
+            <div class="movement-detail-description">@_movement.Description</div>
+            @if (!string.IsNullOrWhiteSpace(_movement.MeetingInfo))
+            {
+                <p class="movement-meeting-info"><strong>Где встречаемся:</strong> @_movement.MeetingInfo</p>
+            }
+            <div class="movement-contact-links">
+                @if (TryVkUrl(_movement.VkUrl) is string vkUrl)
+                {
+                    <a class="button-light" href="@vkUrl" target="_blank" rel="noopener noreferrer">ВКонтакте ↗</a>
+                }
+                @if (TryTelegramUrl(_movement.TelegramUrl) is string telegramUrl)
+                {
+                    <a class="button-light" href="@telegramUrl" target="_blank" rel="noopener noreferrer">Telegram ↗</a>
+                }
+                @if (TryWebsiteUrl(_movement.WebsiteUrl) is string websiteUrl)
+                {
+                    <a class="button-light" href="@websiteUrl" target="_blank" rel="noopener noreferrer">Сайт ↗</a>
+                }
+            </div>
+
+            @if (_movement.IsRecruiting)
+            {
+                @if (_isLeader)
+                {
+                    <a class="button-dark" href="/movements/manage">Управлять карточкой ↗</a>
+                }
+                else if (_joinRequestStatus == RequestStatus.Pending)
+                {
+                    <div class="inline-warning">Твоя заявка уже отправлена. Руководитель скоро её рассмотрит.</div>
+                }
+                else if (_joinRequestStatus == RequestStatus.Accepted)
+                {
+                    <div class="inline-success">Твою заявку приняли — добро пожаловать!</div>
+                }
+                else if (_isDemo)
+                {
+                    <div class="inline-warning">Демо-режим: карточка доступна только для просмотра.</div>
+                }
+                else
+                {
+                    <section class="movement-apply-panel">
+                        <h2>Хочешь присоединиться?</h2>
+                        <p>Оставь короткое сообщение руководителям организации.</p>
+                        <label for="movement-apply-message">Сообщение (необязательно)</label>
+                        <textarea id="movement-apply-message" class="editorial-textarea" @bind="_message" maxlength="1000" rows="3"></textarea>
+                        <button class="button-dark" disabled="@_submitting" @onclick="SubmitJoinRequestAsync">
+                            @(_submitting ? "Отправляем…" : "Подать заявку ↗")
+                        </button>
+                    </section>
+                }
+            }
+            else
+            {
+                <div class="inline-warning">Сейчас организация не набирает участников.</div>
+            }
+        </article>
+        @if (!string.IsNullOrWhiteSpace(_statusMessage))
+        {
+            <div class="notice-line"><span>@_statusMessage</span><button type="button" @onclick="() => _statusMessage = string.Empty">×</button></div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public int MovementId { get; set; }
+
+    private Movement? _movement;
+    private string _userId = string.Empty;
+    private string _message = string.Empty;
+    private string _statusMessage = string.Empty;
+    private RequestStatus? _joinRequestStatus;
+    private bool _isLeader;
+    private bool _isDemo;
+    private bool _isLoading = true;
+    private bool _submitting;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        _isDemo = DemoMode.IsDemo(state.User);
+        _userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _movement = await db.Movements
+            .AsNoTracking()
+            .Include(movement => movement.Leaders)
+            .FirstOrDefaultAsync(movement =>
+                movement.Id == MovementId &&
+                movement.PublicationStatus == MovementPublicationStatus.Published);
+        if (_movement is not null)
+        {
+            _isLeader = _movement.Leaders.Any(leader => leader.UserId == _userId);
+            _joinRequestStatus = await db.MovementJoinRequests
+                .Where(request => request.MovementId == MovementId && request.UserId == _userId)
+                .OrderByDescending(request => request.CreatedAt)
+                .Select(request => (RequestStatus?)request.Status)
+                .FirstOrDefaultAsync();
+        }
+        _isLoading = false;
+    }
+
+    private async Task SubmitJoinRequestAsync()
+    {
+        if (_isDemo || _submitting || string.IsNullOrWhiteSpace(_userId))
+            return;
+
+        _submitting = true;
+        try
+        {
+            var result = await Workflow.SubmitJoinRequestAsync(MovementId, _userId, _message);
+            _statusMessage = result switch
+            {
+                MovementWorkflowResult.Success => "Заявка отправлена руководителям.",
+                MovementWorkflowResult.DuplicatePendingRequest => "У тебя уже есть активная заявка в эту организацию.",
+                MovementWorkflowResult.NotAvailable => "Набор в организацию сейчас закрыт.",
+                MovementWorkflowResult.NotAuthorized => "Руководитель не может подать заявку в свою организацию.",
+                _ => "Не удалось отправить заявку."
+            };
+            if (result == MovementWorkflowResult.Success)
+                _joinRequestStatus = RequestStatus.Pending;
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+
+    private static string? TryVkUrl(string value) =>
+        SocialLinks.TryNormalizeVk(value, out var url) && !string.IsNullOrEmpty(url) ? url : null;
+
+    private static string? TryTelegramUrl(string value) =>
+        SocialLinks.TryNormalizeTelegram(value, out var url) && !string.IsNullOrEmpty(url) ? url : null;
+
+    private static string? TryWebsiteUrl(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        string.IsNullOrEmpty(uri.UserInfo)
+            ? uri.ToString()
+            : null;
+}

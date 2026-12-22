@@ -1,0 +1,14 @@
+@inherits LayoutComponentBase
+
+<div class="site-shell">
+    <TopBar />
+    <main class="site-main">
+        <div class="site-content">@Body</div>
+    </main>
+    <footer class="site-footer">
+        <span>dega.team <b>ДГТУ</b></span>
+        <span>СТУДЕНЧЕСКОЕ СООБЩЕСТВО · РОСТОВ-НА-ДОНУ</span>
+    </footer>
+</div>
+
+<ContactRequirementDialog @rendermode="InteractiveServer" />

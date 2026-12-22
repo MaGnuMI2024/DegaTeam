@@ -1,0 +1,18 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Run DEGA.TEAM (VK ID)",
+			"type": "shell",
+			"command": "dotnet",
+			"args": [
+				"run",
+				"--project",
+				"src\\Dega.Team.WebApp\\Dega.Team.WebApp.csproj",
+				"--launch-profile",
+				"Dega.Team.WebApp"
+			],
+			"isBackground": true
+		}
+	]
+}

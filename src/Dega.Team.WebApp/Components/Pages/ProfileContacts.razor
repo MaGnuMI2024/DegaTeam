@@ -1,0 +1,50 @@
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+
+@if (HasContacts)
+{
+    <div class="public-profile-contacts">
+        <span>КОНТАКТЫ</span>
+        @if (CanSeeContacts)
+        {
+            <div class="public-profile-contact-links">
+                @if (VkUrl is not null)
+                {
+                    <a href="@VkUrl" target="_blank" rel="noopener noreferrer">
+                        <img src="/images/social/vk.png" alt="" />
+                        <span>ВКонтакте</span>
+                    </a>
+                }
+                @if (TelegramUrl is not null)
+                {
+                    <a href="@TelegramUrl" target="_blank" rel="noopener noreferrer">
+                        <img src="/images/social/telegram.png" alt="" />
+                        <span>Telegram</span>
+                    </a>
+                }
+            </div>
+        }
+        else
+        {
+            <p class="public-profile-contacts-locked">@(IsDemo ? "Контакты недоступны в демо-режиме." : "Пользователь скрыл контакты.")</p>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public UserProfile Profile { get; set; } = null!;
+    [Parameter] public bool CanSeeContacts { get; set; }
+    [Parameter] public bool IsDemo { get; set; }
+
+    private string? VkUrl =>
+        SocialLinks.TryNormalizeVk(Profile.VkUrl, out var url) && !string.IsNullOrEmpty(url)
+            ? url
+            : null;
+
+    private string? TelegramUrl =>
+        SocialLinks.TryNormalizeTelegram(Profile.TelegramUrl, out var url) && !string.IsNullOrEmpty(url)
+            ? url
+            : null;
+
+    private bool HasContacts => VkUrl is not null || TelegramUrl is not null;
+}

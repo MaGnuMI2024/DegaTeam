@@ -1,0 +1,757 @@
+@page "/profile"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.JSInterop
+@using System.Text.Json
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject ApplicationDbContext Db
+@inject IWebHostEnvironment Env
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@rendermode InteractiveServer
+
+<div class="profile-page">
+    <div class="section-heading-row"><div><span class="section-index">04 / ПРОФИЛЬ</span><h1>Твой профиль</h1><p>@(_isEditing ? "Измени фотографию, навыки, контакты и описание профиля." : "Так твой профиль виден другим участникам DEGA.TEAM.")</p></div><div class="profile-heading-actions"><span class="profile-status-label">DEGA.TEAM / ДГТУ</span><AuthorizeView Roles="Admin"><Authorized><a class="button-dark profile-admin-link" href="/ggdt">Админ панель ↗</a></Authorized></AuthorizeView></div></div>
+    @if (_isDemo)
+    {
+        <div class="inline-warning demo-profile-notice">Это одноразовый демо-профиль. Изменения хранятся только в сессии этой вкладки браузера и не отправляются в базу или файлы сайта. Они исчезнут при закрытии вкладки или начале новой демо-сессии.</div>
+    }
+    @if (_profile.Id == 0 && !_isDemo)
+    {
+        <div class="loading-line">Загружаем профиль…</div>
+    }
+    else
+    {
+        <section class="student-verification-summary">
+            @if (_isDemo)
+            {
+                <span class="admin-status status-muted">Демо-профиль · данные временные</span>
+            }
+            else if (_profile.IsVerifiedStudent)
+            {
+                <span class="admin-status status-success">Статус студента подтверждён</span>
+            }
+            else
+            {
+                <span class="admin-status status-muted">Статус студента не подтверждён</span>
+                <a class="text-arrow" href="/student-verification">Подтвердить статус ↗</a>
+            }
+        </section>
+        @if (_isEditing)
+        {
+        <section class="editorial-panel profile-editor">
+            <div class="profile-editor-head">
+                <div class="profile-avatar-area"><img src="@CurrentAvatarUrl" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="Фото профиля" /><label class="button-light small">Изменить фото<InputFile OnChange="StartAvatarCropAsync" accept=".jpg,.jpeg,.png,.webp" hidden /></label><InputFile id="profile-avatar-cropped-file" OnChange="PersistCroppedAvatarAsync" accept=".jpg" hidden /></div>
+                <div class="profile-editor-heading"><span class="section-index">ЛИЧНАЯ КАРТОЧКА</span><h2>@_profile.FullName</h2><p>@(_isDemo ? "Демо-сессия · данные не сохраняются на сервере" : _userEmail)</p>@if (!_isDemo){<a href="@($"/profile/{_userId}")" class="text-arrow">Перейти в профиль</a>}</div>
+            </div>
+            <div class="profile-form-grid">
+                <div class="wide profile-student-data-readonly">
+                    <strong>Данные по студенческому билету</strong>
+                    <div><span>Имя и фамилия</span><b>@_profile.FullName</b></div>
+                    <div><span>Институт / факультет</span><b>@(string.IsNullOrWhiteSpace(_profile.Faculty) ? "Не указано" : _profile.Faculty)</b></div>
+                    <div><span>Курс</span><b>@CourseLabel</b></div>
+                    <small>Эти сведения заполняет администратор при подтверждении студенческого статуса.</small>
+                </div>
+                <div class="wide profile-skills-picker">
+                    <div class="profile-skills-header">
+                        <div><strong>Навыки и технологии</strong><small>Выбери навыки, которыми хочешь поделиться с другими.</small></div>
+                        <button type="button" class="profile-skills-open" @onclick="OpenSkillPicker">Выбрать навыки · @_selectedSkills.Count/@ProfileSkillCatalog.MaxSkills</button>
+                    </div>
+                    @if (_selectedSkills.Count == 0)
+                    {
+                        <p class="profile-skills-empty">Пока ничего не выбрано.</p>
+                    }
+                    else
+                    {
+                        <div class="profile-skills-preview">
+                            @foreach (var skill in _selectedSkills)
+                            {
+                                <span><i>@ProfileSkillCatalog.GetEmoji(skill)</i>@skill</span>
+                            }
+                        </div>
+                    }
+                </div>
+                <div class="wide profile-contact-editor">
+                    <div class="profile-contact-heading">
+                        <strong>Контакты</strong>
+                        <small>Добавь ссылки на свои страницы ВКонтакте и Telegram.</small>
+                    </div>
+                    <div class="profile-contact-fields">
+                        <label class="profile-contact-field">
+                            <span class="profile-contact-platform"><img src="/images/social/vk.png" alt="" />ВКонтакте</span>
+                            <input class="editorial-input" type="url" @bind="_profile.VkUrl" maxlength="500" placeholder="https://vk.com/username" />
+                        </label>
+                        <label class="profile-contact-field">
+                            <span class="profile-contact-platform"><img src="/images/social/telegram.png" alt="" />Telegram</span>
+                            <input class="editorial-input" type="url" @bind="_profile.TelegramUrl" maxlength="500" placeholder="https://t.me/username" />
+                        </label>
+                    </div>
+                    <label class="profile-contact-privacy">
+                        <input type="checkbox" @bind="_profile.ShowContacts" />
+                        <span><strong>Показывать контакты в профиле</strong><small>Если выключить, ссылки будешь видеть только ты.</small></span>
+                    </label>
+                </div>
+                <label class="wide">О себе<textarea class="editorial-textarea" rows="4" @bind="_profile.Bio" maxlength="500" placeholder="Расскажи о своих интересах и проектах, в которых хочешь участвовать."></textarea></label>
+            </div>
+            <div class="profile-save-row"><span>@_statusText</span><div class="profile-edit-actions"><button type="button" class="button-light" @onclick="CancelEditingAsync">Отмена</button><button class="button-dark" @onclick="SaveProfileAsync">@( _isDemo ? "Сохранить в демо-сессии ↗" : "Сохранить изменения ↗")</button></div></div>
+        </section>
+
+        @if (_showSkillPicker)
+        {
+            <div class="profile-skills-backdrop" @onclick="CloseSkillPicker">
+                <section class="profile-skills-modal" role="dialog" aria-modal="true" aria-labelledby="profile-skills-title" @onclick:stopPropagation="true">
+                    <header class="profile-skills-modal-header">
+                        <h2 id="profile-skills-title">Навыки и технологии</h2>
+                        <p>Выберите навыки, которые будут показаны в профиле.</p>
+                        <strong class="@(_selectedSkills.Count > ProfileSkillCatalog.MaxSkills ? "profile-skills-over-limit" : "")">Выбрано @_selectedSkills.Count из @ProfileSkillCatalog.MaxSkills</strong>
+                    </header>
+                    <div class="profile-skills-modal-scroll">
+                        @foreach (var category in ProfileSkillCatalog.Categories)
+                        {
+                            <section class="profile-skill-category">
+                                <h3>@category.Title</h3>
+                                <div class="profile-skill-options">
+                                    @for (var index = 0; index < category.Skills.Count; index++)
+                                    {
+                                        var skill = category.Skills[index];
+                                        var selected = _selectedSkills.Contains(skill);
+                                        var disabled = !selected && _selectedSkills.Count >= ProfileSkillCatalog.MaxSkills;
+                                        <label class="profile-skill-option @(selected ? "selected" : "") @(disabled ? "disabled" : "")">
+                                            <input type="checkbox" checked="@selected" disabled="@disabled" @onchange="args => ToggleSkill(skill, args)" />
+                                            <span class="profile-skill-emoji">@ProfileSkillCatalog.GetEmoji(category.Title, index)</span>
+                                            <span>@skill</span>
+                                        </label>
+                                    }
+                                </div>
+                            </section>
+                        }
+                        @if (LegacySkills.Count > 0)
+                        {
+                            <section class="profile-skill-category">
+                                <h3>Сохранённые навыки</h3>
+                                <p class="profile-skills-legacy-note">Ранее добавленные навыки, которых нет в новом списке. Их можно оставить или убрать.</p>
+                                <div class="profile-skill-options">
+                                    @foreach (var skill in LegacySkills)
+                                    {
+                                        <label class="profile-skill-option selected">
+                                            <input type="checkbox" checked="@_selectedSkills.Contains(skill)" @onchange="args => ToggleSkill(skill, args)" />
+                                            <span class="profile-skill-emoji">@ProfileSkillCatalog.GetEmoji(skill)</span>
+                                            <span>@skill</span>
+                                        </label>
+                                    }
+                                </div>
+                            </section>
+                        }
+                    </div>
+                    <footer class="profile-skills-modal-footer">
+                        <button type="button" @onclick="CloseSkillPicker">Готово</button>
+                    </footer>
+                </section>
+            </div>
+        }
+        @if (_showAvatarCropper)
+        {
+            <div class="avatar-crop-backdrop" @onclick="CancelAvatarCrop">
+                <section class="avatar-crop-dialog" role="dialog" aria-modal="true" aria-labelledby="avatar-crop-title" @onclick:stopPropagation="true">
+                    <h2 id="avatar-crop-title">Обрезать фото</h2>
+                    <p>Перемещай изображение и настрой масштаб для квадратного кадра.</p>
+                    <div class="avatar-crop-stage">
+                        <canvas @ref="_avatarCropCanvas" aria-label="Предпросмотр квадратной обрезки фото"></canvas>
+                    </div>
+                    <label class="avatar-crop-zoom">
+                        <span>Масштаб</span>
+                        <input type="range" min="1" max="3" step="0.01" value="@_avatarCropZoom" disabled="@(!_avatarCropReady)" @oninput="UpdateAvatarCropZoomAsync" />
+                    </label>
+                    @if (!string.IsNullOrWhiteSpace(_statusText))
+                    {
+                        <p class="avatar-crop-error">@_statusText</p>
+                    }
+                    <footer class="avatar-crop-actions">
+                        <button type="button" class="button-light" @onclick="CancelAvatarCrop">Отмена</button>
+                        <button type="button" class="button-dark" disabled="@(!_avatarCropReady)" @onclick="SaveCroppedAvatarAsync">Сохранить фото</button>
+                    </footer>
+                </section>
+            </div>
+        }
+    }
+    else
+    {
+        <div class="profile-view-actions">
+            <button type="button" class="button-dark" @onclick="StartEditing">Редактировать профиль</button>
+        </div>
+        <section class="public-profile-card profile-own-preview">
+            <img class="public-profile-avatar" src="@CurrentAvatarUrl" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="Фото профиля" />
+            <div class="public-profile-info">
+                <span class="section-index">УЧАСТНИК DEGA.TEAM</span>
+                <h1>@_profile.FullName</h1>
+                <p>@(string.IsNullOrWhiteSpace(_profile.Faculty) ? "Подразделение не указано" : _profile.Faculty) · @CourseLabel · @_profile.University</p>
+            </div>
+            <div class="public-profile-bio">
+                <span>О СЕБЕ</span>
+                <p>@(string.IsNullOrWhiteSpace(_profile.Bio) ? "Пользователь пока не добавил описание." : _profile.Bio)</p>
+            </div>
+            <div class="public-profile-skills">
+                <span>НАВЫКИ И ИНТЕРЕСЫ</span>
+                <div>
+                    @if (_selectedSkills.Count == 0)
+                    {
+                        <p>Пользователь пока не добавил навыки.</p>
+                    }
+                    else
+                    {
+                        @foreach (var skill in _selectedSkills.Take(16))
+                        {
+                            <i>@skill</i>
+                        }
+                    }
+                </div>
+            </div>
+            <ProfileContacts Profile="_profile" CanSeeContacts="@(!_isDemo)" IsDemo="_isDemo" />
+        </section>
+        <section class="editorial-panel profile-favorites">
+            <div class="panel-title-row">
+                <div><span class="section-index">ТВОЯ АФИША</span><h2>Избранные мероприятия</h2></div>
+                <span class="count-label">@_eventFavorites.Count</span>
+            </div>
+            @if (_eventFavorites.Count == 0)
+            {
+                <div class="editorial-empty">Здесь будут мероприятия, которые ты отметил(а) звездой в афише.</div>
+            }
+            else
+            {
+                <div class="profile-favorites-grid">
+                    @foreach (var favorite in _eventFavorites)
+                    {
+                        <article class="profile-favorite-event @(!favorite.HasImage ? "without-image" : "")">
+                            @if (favorite.HasImage)
+                            {
+                                <img src="@favorite.ImageUrl" alt="" loading="lazy" />
+                            }
+                            <div class="profile-favorite-copy">
+                                <span class="section-index">@favorite.Category@if (favorite.IsTop) { <span class="event-top-indicator"> · В топе</span> }</span>
+                                <h3>@favorite.Title</h3>
+                                <small>@favorite.DateText · @favorite.Location</small>
+                                <a class="text-arrow" href="@($"/events?event={Uri.EscapeDataString(favorite.Title)}")">Открыть в афише ↗</a>
+                            </div>
+                            <button type="button" class="profile-favorite-remove" aria-label="Убрать из избранного" title="Убрать из избранного" @onclick="() => RemoveFavoriteAsync(favorite)">
+                                <img src="/images/icons/wishlist.png" alt="" aria-hidden="true" />
+                            </button>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+        @if (!string.IsNullOrWhiteSpace(_statusText))
+        {
+            <div class="notice-line">@_statusText</div>
+        }
+        }
+    }
+</div>
+
+@code {
+    private sealed record DemoProfileDraft(
+        string FullName,
+        string AvatarUrl,
+        string Bio,
+        string SkillsJson,
+        string VkUrl,
+        string TelegramUrl,
+        bool ShowContacts);
+
+    private sealed record ProfileEditSnapshot(
+        string FullName,
+        string AvatarUrl,
+        string Bio,
+        string SkillsJson,
+        string VkUrl,
+        string TelegramUrl,
+        bool ShowContacts);
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    private UserProfile _profile = new() { FullName = "Студент ДГТУ", AvatarUrl = "/images/avatars/default.svg" };
+    private HashSet<string> _selectedSkills = new(StringComparer.OrdinalIgnoreCase);
+    private List<EventFavorite> _eventFavorites = [];
+    private bool _showSkillPicker;
+    private bool _isEditing;
+    private bool _isDemo;
+    private bool _showAvatarCropper;
+    private bool _avatarCropInitialized;
+    private bool _avatarCropReady;
+    private byte[] _avatarCropSource = [];
+    private string _avatarCropContentType = "";
+    private double _avatarCropZoom = 1;
+    private ElementReference _avatarCropCanvas;
+    private ProfileEditSnapshot? _profileEditSnapshot;
+    private HashSet<string>? _selectedSkillsSnapshot;
+    private string _demoProfileStorageKey = "";
+    private bool _demoProfileRestored;
+    private string _userId = "";
+    private string _userEmail = "";
+    private string _statusText = "";
+    private string CurrentAvatarUrl => string.IsNullOrWhiteSpace(_profile.AvatarUrl) ? "/images/avatars/default.svg" : _profile.AvatarUrl;
+    private string CourseLabel => _profile.Course switch { 5 => "Магистратура", 6 => "Аспирантура", _ => $"{_profile.Course} курс" };
+    private List<string> LegacySkills => _selectedSkills.Where(skill => !ProfileSkillCatalog.IsCatalogSkill(skill)).OrderBy(skill => skill).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthStateTask is null) return;
+        var state = await AuthStateTask;
+        _isDemo = DemoMode.IsDemo(state.User);
+        if (_isDemo)
+        {
+            _profile = new UserProfile
+            {
+                FullName = "Участник демо-профиля",
+                AvatarUrl = "/images/avatars/default.svg",
+                University = "ДГТУ",
+                Faculty = "Демо-профиль",
+                Course = 1,
+                SkillsJson = "[]",
+                Bio = "",
+                VkUrl = "",
+                TelegramUrl = "",
+                ShowContacts = false
+            };
+            if (Guid.TryParse(DemoMode.GetSessionId(state.User), out var demoSessionId))
+                _demoProfileStorageKey = $"dega-demo-profile.{demoSessionId:N}";
+            return;
+        }
+        _userEmail = state.User.Identity?.Name ?? "";
+        if (string.IsNullOrWhiteSpace(_userEmail)) return;
+        var user = await Db.Users.Include(u => u.Profile).FirstOrDefaultAsync(u => u.Email == _userEmail);
+        if (user is null) return;
+        _userId = user.Id;
+        if (user.Profile is null)
+        {
+            user.Profile = new UserProfile { UserId = user.Id, FullName = user.UserName?.Split('@')[0] ?? "Студент ДГТУ", AvatarUrl = "/images/avatars/default.svg", University = "ДГТУ", Faculty = "", Course = 1, SkillsJson = "[]", Bio = "" };
+            Db.UserProfiles.Add(user.Profile);
+            await Db.SaveChangesAsync();
+        }
+        _profile = user.Profile;
+        _selectedSkills = ProfileSkillCatalog.Parse(_profile.SkillsJson).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _eventFavorites = await Db.EventFavorites
+            .Where(favorite => favorite.UserId == _userId)
+            .OrderByDescending(favorite => favorite.AddedAt)
+            .ToListAsync();
+    }
+
+    private async Task RestoreDemoProfileAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_demoProfileStorageKey))
+            return;
+
+        try
+        {
+            var json = await JS.InvokeAsync<string?>("sessionStorage.getItem", _demoProfileStorageKey);
+            if (string.IsNullOrWhiteSpace(json))
+                return;
+            if (json.Length > 2_000_000)
+            {
+                _statusText = "Сохранённые данные демо-профиля слишком велики и не были загружены.";
+                return;
+            }
+
+            var draft = JsonSerializer.Deserialize<DemoProfileDraft>(json);
+            if (draft is null)
+            {
+                _statusText = "Не удалось восстановить демо-профиль. Его можно заполнить заново.";
+                return;
+            }
+
+            _profile.FullName = LimitText(draft.FullName, 120, "Участник демо-профиля");
+            _profile.AvatarUrl = IsDemoAvatar(draft.AvatarUrl)
+                ? draft.AvatarUrl
+                : "/images/avatars/default.svg";
+            _profile.Bio = LimitText(draft.Bio, 500);
+            _profile.VkUrl = LimitText(draft.VkUrl, 500);
+            _profile.TelegramUrl = LimitText(draft.TelegramUrl, 500);
+            _profile.ShowContacts = draft.ShowContacts;
+            _selectedSkills = ProfileSkillCatalog.Parse(draft.SkillsJson)
+                .Take(ProfileSkillCatalog.MaxSkills)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _profile.SkillsJson = ProfileSkillCatalog.Serialize(_selectedSkills);
+        }
+        catch (JSException)
+        {
+            _statusText = "Временное хранилище браузера недоступно. Изменения останутся только на этой странице.";
+        }
+        catch (JsonException)
+        {
+            _statusText = "Не удалось прочитать демо-профиль. Его можно заполнить заново.";
+        }
+    }
+
+    private async Task RemoveFavoriteAsync(EventFavorite favorite)
+    {
+        if (_isDemo)
+            return;
+
+        var savedFavorite = await Db.EventFavorites.FirstOrDefaultAsync(item =>
+            item.Id == favorite.Id && item.UserId == _userId);
+        if (savedFavorite is null)
+        {
+            _eventFavorites.RemoveAll(item => item.Id == favorite.Id);
+            return;
+        }
+
+        Db.EventFavorites.Remove(savedFavorite);
+        await Db.SaveChangesAsync();
+        _eventFavorites.RemoveAll(item => item.Id == favorite.Id);
+        _statusText = "";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_isDemo && !_demoProfileRestored)
+        {
+            _demoProfileRestored = true;
+            await RestoreDemoProfileAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+
+        if (!_showAvatarCropper || _avatarCropInitialized) return;
+        _avatarCropInitialized = true;
+        bool imageLoaded;
+        try
+        {
+            using var sourceStream = new MemoryStream(_avatarCropSource, writable: false);
+            using var streamReference = new DotNetStreamReference(sourceStream);
+            imageLoaded = await JS.InvokeAsync<bool>("degaAvatarCrop.initializeFromStream", _avatarCropCanvas, streamReference, _avatarCropContentType);
+        }
+        catch (JSException)
+        {
+            _statusText = "Не удалось запустить редактор фото. Обнови страницу и попробуй снова.";
+            _showAvatarCropper = false;
+            _avatarCropInitialized = false;
+            _avatarCropSource = [];
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        if (!imageLoaded)
+        {
+            _statusText = "Не удалось открыть изображение. Выбери другой файл.";
+            _showAvatarCropper = false;
+            _avatarCropInitialized = false;
+            _avatarCropSource = [];
+            _avatarCropContentType = "";
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        _avatarCropReady = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task StartAvatarCropAsync(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null || (_profile.Id == 0 && !_isDemo)) return;
+        var ext = Path.GetExtension(file.Name).ToLowerInvariant();
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp" };
+        if (!allowed.Contains(ext) || file.Size is <= 0 or > 5 * 1024 * 1024)
+        { _statusText = "Подойдут JPG, PNG или WebP размером до 5 МБ."; return; }
+        await using var input = file.OpenReadStream(5 * 1024 * 1024);
+        using var buffer = new MemoryStream();
+        await input.CopyToAsync(buffer);
+        var data = buffer.ToArray();
+        if (!IsValidImage(data, ext)) { _statusText = "Файл не распознан как изображение."; return; }
+        var contentType = ext switch
+        {
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".png" => "image/png",
+            ".webp" => "image/webp",
+            _ => throw new InvalidOperationException("Unsupported avatar image type.")
+        };
+        _avatarCropSource = data;
+        _avatarCropContentType = contentType;
+        _avatarCropZoom = 1;
+        _avatarCropInitialized = false;
+        _avatarCropReady = false;
+        _statusText = "";
+        _showAvatarCropper = true;
+    }
+
+    private async Task UpdateAvatarCropZoomAsync(ChangeEventArgs args)
+    {
+        if (args.Value is not string value ||
+            !double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var zoom))
+        {
+            _statusText = "Не удалось изменить масштаб фото.";
+            return;
+        }
+
+        _avatarCropZoom = Math.Clamp(zoom, 1, 3);
+        await JS.InvokeVoidAsync("degaAvatarCrop.setZoom", _avatarCropCanvas, _avatarCropZoom);
+    }
+
+    private async Task SaveCroppedAvatarAsync()
+    {
+        if (!_avatarCropReady) return;
+        _avatarCropReady = false;
+        _statusText = "Сохраняем фото…";
+        try
+        {
+            await JS.InvokeVoidAsync("degaAvatarCrop.dispatchCroppedFile", _avatarCropCanvas, "profile-avatar-cropped-file");
+        }
+        catch (JSException)
+        {
+            _statusText = "Не удалось подготовить обрезанное фото. Попробуй ещё раз.";
+            _avatarCropReady = true;
+        }
+    }
+
+    private async Task PersistCroppedAvatarAsync(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null || (_profile.Id == 0 && !_isDemo))
+        {
+            _statusText = "Не удалось получить обрезанное фото. Попробуй ещё раз.";
+            _avatarCropReady = true;
+            return;
+        }
+        if (!string.Equals(Path.GetExtension(file.Name), ".jpg", StringComparison.OrdinalIgnoreCase) ||
+            file.Size is <= 0 or > 5 * 1024 * 1024)
+        {
+            _statusText = "Получившееся изображение некорректно. Попробуй ещё раз.";
+            _avatarCropReady = true;
+            return;
+        }
+
+        byte[] data;
+        try
+        {
+            await using var input = file.OpenReadStream(5 * 1024 * 1024);
+            using var buffer = new MemoryStream();
+            await input.CopyToAsync(buffer);
+            data = buffer.ToArray();
+        }
+        catch (IOException)
+        {
+            _statusText = "Не удалось загрузить обрезанное фото. Попробуй ещё раз.";
+            _avatarCropReady = true;
+            return;
+        }
+        if (!IsValidImage(data, ".jpg"))
+        {
+            _statusText = "Получившееся изображение некорректно. Попробуй ещё раз.";
+            _avatarCropReady = true;
+            return;
+        }
+
+        if (_isDemo)
+        {
+            _profile.AvatarUrl = $"data:image/jpeg;base64,{Convert.ToBase64String(data)}";
+            CloseAvatarCrop();
+            _statusText = "Фото обновлено только в демо-профиле.";
+            return;
+        }
+
+        var folder = Path.Combine(Env.WebRootPath, "uploads", "avatars");
+        Directory.CreateDirectory(folder);
+        var name = $"{Guid.NewGuid():N}.jpg";
+        await File.WriteAllBytesAsync(Path.Combine(folder, name), data);
+        _profile.AvatarUrl = $"/uploads/avatars/{name}";
+        await Db.SaveChangesAsync();
+        _showAvatarCropper = false;
+        _avatarCropInitialized = false;
+        _avatarCropReady = false;
+        _avatarCropSource = [];
+        _avatarCropContentType = "";
+        _statusText = "Фото профиля обновлено.";
+    }
+
+    private void CancelAvatarCrop() => CloseAvatarCrop();
+
+    private void CloseAvatarCrop()
+    {
+        _showAvatarCropper = false;
+        _avatarCropInitialized = false;
+        _avatarCropReady = false;
+        _avatarCropSource = [];
+        _avatarCropContentType = "";
+        _statusText = "";
+    }
+
+    private static bool IsValidImage(byte[] data, string ext)
+    {
+        if (ext is ".jpg" or ".jpeg") return data.Length > 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
+        if (ext == ".png") return data.Length > 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47;
+        if (ext == ".webp") return data.Length > 12 && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46 && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50;
+        return false;
+    }
+
+    private async Task SaveProfileAsync()
+    {
+        if (_profile.Id == 0 && !_isDemo) return;
+        if (_selectedSkills.Count > ProfileSkillCatalog.MaxSkills)
+        {
+            _statusText = $"Оставь не больше {ProfileSkillCatalog.MaxSkills} навыков.";
+            return;
+        }
+        _profile.FullName = _profile.FullName.Trim();
+        if (string.IsNullOrWhiteSpace(_profile.FullName)) { _statusText = "Укажи имя профиля."; return; }
+        if (!SocialLinks.TryNormalizeVk(_profile.VkUrl, out var vkUrl))
+        {
+            _statusText = "Укажи корректную ссылку на страницу ВКонтакте.";
+            return;
+        }
+        if (!SocialLinks.TryNormalizeTelegram(_profile.TelegramUrl, out var telegramUrl))
+        {
+            _statusText = "Укажи корректную ссылку на страницу Telegram.";
+            return;
+        }
+        if (!_isDemo && string.IsNullOrWhiteSpace(vkUrl) && string.IsNullOrWhiteSpace(telegramUrl))
+        {
+            _statusText = "Укажи хотя бы один контакт для связи.";
+            return;
+        }
+
+        _profile.VkUrl = vkUrl;
+        _profile.TelegramUrl = telegramUrl;
+        _profile.SkillsJson = ProfileSkillCatalog.Serialize(_selectedSkills);
+        if (_isDemo)
+        {
+            _isEditing = false;
+            _profileEditSnapshot = null;
+            _selectedSkillsSnapshot = null;
+            await SaveDemoProfileAsync();
+            return;
+        }
+
+        await Db.SaveChangesAsync();
+        _statusText = "Изменения сохранены.";
+        _isEditing = false;
+        Nav.NavigateTo("/profile?contactsSaved=1");
+    }
+
+    private async Task SaveDemoProfileAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_demoProfileStorageKey))
+        {
+            _statusText = "Изменения применены только к демо-профилю на этой странице; на сервере они не сохраняются.";
+            return;
+        }
+
+        var draft = new DemoProfileDraft(
+            _profile.FullName,
+            _profile.AvatarUrl,
+            _profile.Bio,
+            _profile.SkillsJson,
+            _profile.VkUrl,
+            _profile.TelegramUrl,
+            _profile.ShowContacts);
+        var json = JsonSerializer.Serialize(draft);
+        try
+        {
+            await JS.InvokeVoidAsync("sessionStorage.setItem", _demoProfileStorageKey, json);
+            _statusText = "Изменения сохранены только в сессии этой вкладки. На сервер они не записаны.";
+        }
+        catch (JSException)
+        {
+            _statusText = "Изменения применены только на этой странице: временное хранилище браузера недоступно.";
+        }
+    }
+
+    private void StartEditing()
+    {
+        _statusText = "";
+        _profileEditSnapshot = CaptureProfileSnapshot();
+        _selectedSkillsSnapshot = _selectedSkills.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _isEditing = true;
+    }
+
+    private ProfileEditSnapshot CaptureProfileSnapshot() =>
+        new(
+            _profile.FullName,
+            _profile.AvatarUrl,
+            _profile.Bio,
+            _profile.SkillsJson,
+            _profile.VkUrl,
+            _profile.TelegramUrl,
+            _profile.ShowContacts);
+
+    private void RestoreProfileSnapshot(ProfileEditSnapshot snapshot)
+    {
+        _profile.FullName = snapshot.FullName;
+        _profile.AvatarUrl = snapshot.AvatarUrl;
+        _profile.Bio = snapshot.Bio;
+        _profile.SkillsJson = snapshot.SkillsJson;
+        _profile.VkUrl = snapshot.VkUrl;
+        _profile.TelegramUrl = snapshot.TelegramUrl;
+        _profile.ShowContacts = snapshot.ShowContacts;
+    }
+
+    private static string LimitText(string? value, int maxLength, string fallback = "") =>
+        string.IsNullOrWhiteSpace(value)
+            ? fallback
+            : value[..Math.Min(value.Length, maxLength)];
+
+    private static bool IsDemoAvatar(string? value)
+    {
+        const string dataUrlPrefix = "data:image/jpeg;base64,";
+        if (value == "/images/avatars/default.svg")
+            return true;
+        if (value is null || !value.StartsWith(dataUrlPrefix, StringComparison.Ordinal) ||
+            value.Length > 1_900_000)
+        {
+            return false;
+        }
+
+        try
+        {
+            return IsValidImage(Convert.FromBase64String(value[dataUrlPrefix.Length..]), ".jpg");
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private async Task CancelEditingAsync()
+    {
+        _showSkillPicker = false;
+        if (_isDemo)
+        {
+            if (_profileEditSnapshot is not null)
+                RestoreProfileSnapshot(_profileEditSnapshot);
+            _selectedSkills = _selectedSkillsSnapshot ?? ProfileSkillCatalog.Parse(_profile.SkillsJson).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _profileEditSnapshot = null;
+            _selectedSkillsSnapshot = null;
+        }
+        else
+        {
+            await Db.Entry(_profile).ReloadAsync();
+            _selectedSkills = ProfileSkillCatalog.Parse(_profile.SkillsJson).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        _statusText = "";
+        _isEditing = false;
+    }
+
+    private void OpenSkillPicker() => _showSkillPicker = true;
+
+    private void CloseSkillPicker() => _showSkillPicker = false;
+
+    private void ToggleSkill(string skill, ChangeEventArgs args)
+    {
+        var isSelected = args.Value is bool value && value;
+        if (!isSelected)
+        {
+            _selectedSkills.Remove(skill);
+            return;
+        }
+
+        if (_selectedSkills.Contains(skill)) return;
+        if (_selectedSkills.Count >= ProfileSkillCatalog.MaxSkills)
+        {
+            _statusText = $"Можно выбрать не более {ProfileSkillCatalog.MaxSkills} навыков.";
+            return;
+        }
+        _selectedSkills.Add(skill);
+    }
+}

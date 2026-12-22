@@ -1,0 +1,226 @@
+@page "/student-verification"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject ApplicationDbContext Db
+@inject UserManager<ApplicationUser> UserManager
+@inject StudentVerificationService VerificationService
+@inject ILogger<StudentVerification> Logger
+@rendermode InteractiveServer
+
+<div class="profile-page student-verification-page">
+    <div class="section-heading-row">
+        <div><span class="section-index">DEGA.TEAM / ПРОВЕРКА</span><h1>Подтверждение статуса студента</h1><p>Загрузи фотографию студенческого билета. Она будет доступна только администраторам, проверяющим заявку.</p></div>
+        <a class="text-arrow" href="/profile">Вернуться в профиль ↗</a>
+    </div>
+
+    @if (_isDemo)
+    {
+        <div class="editorial-empty"><h2>Вход в VK ID нужен для подтверждения</h2><p>Демо-режим не создаёт профиль и не принимает документы.</p><a class="button-dark" href="/auth/login-vk">Войти через VK ID ↗</a></div>
+    }
+    else if (_loading)
+    {
+        <div class="loading-line">Загружаем статус проверки…</div>
+    }
+    else if (_isVerifiedStudent)
+    {
+        <section class="editorial-panel student-verification-panel">
+            <span class="admin-status status-success">Статус подтверждён</span>
+            <h2>Ты подтверждённый студент ДГТУ</h2>
+            <p>Подтверждённый статус ДГТУ сохранён в профиле.</p>
+        </section>
+    }
+    else
+    {
+        <section class="editorial-panel student-verification-panel">
+            @if (_request?.Status == StudentVerificationStatus.Pending)
+            {
+                <span class="admin-status status-pending">На проверке</span>
+                <h2>Заявка отправлена</h2>
+                <p>Повторная отправка станет доступна после решения администратора.</p>
+                @if (!string.IsNullOrWhiteSpace(_request.AdminComment))
+                {
+                    <div class="inline-warning"><strong>Комментарий к предыдущей проверке:</strong> @_request.AdminComment</div>
+                }
+            }
+            else
+            {
+                @if (_request?.Status == StudentVerificationStatus.Rejected)
+                {
+                    <span class="admin-status status-danger">Заявка отклонена</span>
+                    <h2>Нужно исправить заявку</h2>
+                    @if (!string.IsNullOrWhiteSpace(_request.AdminComment))
+                    {
+                        <div class="inline-warning"><strong>Причина отклонения:</strong> @_request.AdminComment</div>
+                    }
+                    else
+                    {
+                        <div class="inline-warning">Администратор отклонил заявку. Проверь фотографию и отправь её повторно.</div>
+                    }
+                }
+                else
+                {
+                    <span class="admin-status status-muted">Заявка не отправлена</span>
+                    <h2>Подтверди, что ты студент</h2>
+                    <p>Выбери чёткое фото студенческого билета в формате JPEG, PNG или WebP, размером до 5 МБ.</p>
+                }
+
+                <label class="student-verification-upload">
+                    Фотография студенческого билета
+                    <InputFile @key="_imageInputKey" accept="image/jpeg,image/png,image/webp" OnChange="SelectImageAsync" />
+                </label>
+                @if (!string.IsNullOrWhiteSpace(_selectedImageName))
+                {
+                    <small class="muted-text">Выбрано: @_selectedImageName</small>
+                }
+                @if (!string.IsNullOrWhiteSpace(_errorMessage))
+                {
+                    <p class="blocked-appeal-validation" role="alert">@_errorMessage</p>
+                }
+                <button type="button" class="button-dark" disabled="@(_selectedImage is null || _submitting)" @onclick="SubmitAsync">
+                    @(_submitting ? "Отправляем…" : "Отправить на проверку ↗")
+                </button>
+            }
+        </section>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+
+    private sealed record VerificationStatusSnapshot(StudentVerificationStatus Status, string? AdminComment);
+    private VerificationStatusSnapshot? _request;
+    private byte[]? _selectedImage;
+    private string? _selectedImageContentType;
+    private string _selectedImageName = "";
+    private string _errorMessage = "";
+    private string _userId = "";
+    private int _imageInputKey;
+    private bool _isVerifiedStudent;
+    private bool _isDemo;
+    private bool _loading = true;
+    private bool _submitting;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthStateTask is not null)
+        {
+            var state = await AuthStateTask;
+            _isDemo = DemoMode.IsDemo(state.User);
+            if (_isDemo)
+            {
+                _loading = false;
+                return;
+            }
+            var user = await UserManager.GetUserAsync(state.User);
+            _userId = user?.Id ?? "";
+        }
+
+        if (!string.IsNullOrWhiteSpace(_userId))
+            await LoadStatusAsync();
+
+        _loading = false;
+    }
+
+    private async Task LoadStatusAsync()
+    {
+        var profile = await Db.UserProfiles.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.UserId == _userId);
+        _request = await Db.StudentVerificationRequests.AsNoTracking()
+            .Where(item => item.UserId == _userId)
+            .Select(item => new VerificationStatusSnapshot(item.Status, item.AdminComment))
+            .FirstOrDefaultAsync();
+        _isVerifiedStudent = profile?.IsVerifiedStudent == true ||
+            _request?.Status == StudentVerificationStatus.Approved;
+    }
+
+    private async Task SelectImageAsync(InputFileChangeEventArgs args)
+    {
+        _errorMessage = "";
+        _selectedImage = null;
+        _selectedImageContentType = null;
+        _selectedImageName = "";
+        var file = args.File;
+        if (file.Size is <= 0 or > StudentVerificationService.MaxImageBytes)
+        {
+            _errorMessage = "Размер изображения должен быть не больше 5 МБ.";
+            return;
+        }
+
+        try
+        {
+            await using var input = file.OpenReadStream(StudentVerificationService.MaxImageBytes);
+            using var output = new MemoryStream();
+            await input.CopyToAsync(output);
+            var imageData = output.ToArray();
+            var contentType = StudentVerificationService.DetectImageContentType(imageData);
+            if (contentType is null)
+            {
+                _errorMessage = "Выбери корректное изображение JPEG, PNG или WebP.";
+                return;
+            }
+
+            _selectedImage = imageData;
+            _selectedImageContentType = contentType;
+            _selectedImageName = file.Name;
+        }
+        catch (IOException)
+        {
+            _errorMessage = "Не удалось прочитать изображение. Выбери файл размером до 5 МБ.";
+        }
+        catch (InvalidOperationException)
+        {
+            _errorMessage = "Не удалось прочитать изображение. Попробуй выбрать файл ещё раз.";
+        }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _errorMessage = "";
+        if (_submitting || _selectedImage is null || _selectedImageContentType is null)
+            return;
+
+        _submitting = true;
+        try
+        {
+            var result = await VerificationService.SubmitAsync(
+                _userId,
+                _selectedImage,
+                _selectedImageContentType);
+            switch (result)
+            {
+                case StudentVerificationSubmissionResult.Submitted:
+                    _selectedImage = null;
+                    _selectedImageContentType = null;
+                    _selectedImageName = "";
+                    _imageInputKey++;
+                    break;
+                case StudentVerificationSubmissionResult.Pending:
+                    _errorMessage = "Заявка уже ожидает рассмотрения.";
+                    break;
+                case StudentVerificationSubmissionResult.Approved:
+                    _errorMessage = "Статус студента уже подтверждён.";
+                    break;
+                case StudentVerificationSubmissionResult.UserNotFound:
+                    _errorMessage = "Не удалось определить учётную запись. Войди через VK ID ещё раз.";
+                    return;
+            }
+
+            await LoadStatusAsync();
+        }
+        catch (DbUpdateException exception)
+        {
+            Logger.LogError(exception, "Failed to submit student verification request for user {UserId}", _userId);
+            _errorMessage = "Не удалось отправить заявку. Попробуй ещё раз.";
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+}

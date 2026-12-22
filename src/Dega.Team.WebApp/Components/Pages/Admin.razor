@@ -1,0 +1,1302 @@
+@page "/ggdt"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.AspNetCore.Identity
+@using System.ComponentModel.DataAnnotations
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Integrations.University
+@using Dega.Team.WebApp.Services
+@inject ApplicationDbContext Db
+@inject UserManager<ApplicationUser> UserManager
+@inject StudentVerificationService VerificationService
+@inject ILogger<Admin> Logger
+@inject IDstuNewsService NewsService
+@inject IJSRuntime JS
+@inject IWebHostEnvironment Environment
+@rendermode InteractiveServer
+
+<div class="admin-page">
+    <div class="section-heading-row admin-heading">
+        <div><span class="section-index">DEGA.TEAM / УПРАВЛЕНИЕ</span><h1>Панель администратора</h1><p>Модерация сообщества, управление доступом и привязка мероприятий к площадкам университета.</p></div>
+        <span class="admin-secure-label">ADMIN ACCESS / VERIFIED</span>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_statusMessage)) { <div class="notice-line"><span>@_statusMessage</span><button @onclick="() => _statusMessage = string.Empty">×</button></div> }
+
+    <MovementModerationPanel />
+
+    <section class="admin-stats-grid">
+        <button type="button" @onclick="OpenUsersModal"><span>ПОЛЬЗОВАТЕЛИ</span><strong>@_usersCount</strong></button>
+        <button type="button" @onclick="ScrollToTeams"><span>КОМАНДЫ</span><strong>@_teamsCount</strong></button>
+        <button type="button" @onclick="ScrollToComplaints"><span>ОЖИДАЮТ ПРОВЕРКИ</span><strong>@_pendingCount</strong></button>
+        <button type="button" @onclick="ScrollToAccess"><span>ЗАБЛОКИРОВАНО</span><strong>@_bannedCount</strong></button>
+    </section>
+
+    <section class="admin-section" id="admin-student-verifications">
+        <div class="admin-section-head"><div><span class="section-index">СТУДЕНЧЕСКИЙ СТАТУС</span><h2>Подтверждение статуса студента</h2><p>Проверь данные пользователя и фото студенческого билета. Для отклонения укажи причину, которую увидит пользователь.</p></div><span class="count-label">@_pendingStudentVerificationCount ожидают</span></div>
+        @if (_studentVerificationReviews.Count == 0)
+        {
+            <div class="editorial-empty compact">Заявок на подтверждение пока нет.</div>
+        }
+        else
+        {
+            <div class="admin-table-wrap"><table class="admin-table student-verification-table"><colgroup><col /><col /><col /><col /><col /></colgroup><thead><tr><th>Пользователь</th><th>Данные студента</th><th>Студенческий билет</th><th>Дата</th><th>Статус и решение</th></tr></thead><tbody>
+                @foreach (var request in _studentVerificationReviews)
+                {
+                    var imageUrl = $"/admin/student-verifications/{request.Id}/image";
+                    <tr>
+                        <td><strong>@(string.IsNullOrWhiteSpace(request.FullName) ? "Пользователь" : request.FullName)</strong><small>@request.Email</small><small>ID: @request.UserId</small></td>
+                        <td>
+                            @if (request.Status == StudentVerificationStatus.Pending)
+                            {
+                                var studentData = _studentVerificationForms[request.Id];
+                                <div class="student-verification-data-editor">
+                                    <label>Имя и фамилия
+                                        <input class="editorial-input" @bind="studentData.FullName" maxlength="100" placeholder="По студенческому билету" />
+                                    </label>
+                                    <label>Институт / факультет
+                                        <select class="editorial-select" @bind="studentData.Faculty">
+                                            <option value="">Выбери подразделение</option>
+                                            @foreach (var faculty in DstuFacultyCatalog.Options)
+                                            {
+                                                <option value="@faculty">@faculty</option>
+                                            }
+                                        </select>
+                                    </label>
+                                    <label>Курс
+                                        <select class="editorial-select" @bind="studentData.Course">
+                                            <option value="">Выбери курс</option>
+                                            <option value="1">1 курс</option>
+                                            <option value="2">2 курс</option>
+                                            <option value="3">3 курс</option>
+                                            <option value="4">4 курс</option>
+                                            <option value="5">Магистратура</option>
+                                            <option value="6">Аспирантура</option>
+                                        </select>
+                                    </label>
+                                </div>
+                            }
+                            else
+                            {
+                                <strong>@(string.IsNullOrWhiteSpace(request.Faculty) ? "Подразделение не указано" : request.Faculty)</strong>
+                                <small>@(request.Course is null ? "Курс не указан" : StudentCourseLabel(request.Course.Value)) · ДГТУ</small>
+                            }
+                        </td>
+                        <td><a href="@imageUrl" target="_blank" rel="noopener noreferrer"><img class="student-verification-thumbnail" src="@imageUrl" alt="Фото студенческого билета" loading="lazy" /></a></td>
+                        <td>@request.SubmittedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                        <td>
+                            <span class="admin-status @StudentVerificationStatusClass(request.Status)">@StudentVerificationStatusLabel(request.Status)</span>
+                            @if (request.Status == StudentVerificationStatus.Pending)
+                            {
+                                <div class="admin-actions student-verification-review-actions">
+                                    @if (!string.IsNullOrWhiteSpace(request.AdminComment))
+                                    {
+                                        <small>Предыдущая причина отклонения: @request.AdminComment</small>
+                                    }
+                                    <button type="button" class="button-dark small" @onclick="() => ReviewStudentVerificationAsync(request.Id, true)">Принять</button>
+                                    <label>Причина отклонения
+                                        <textarea class="editorial-textarea" @bind="_studentVerificationComments[request.Id]" rows="3" maxlength="@StudentVerificationService.MaxAdminCommentLength" placeholder="Обязательно укажи, что нужно исправить"></textarea>
+                                    </label>
+                                    <button type="button" class="button-outline small" @onclick="() => ReviewStudentVerificationAsync(request.Id, false)">Отклонить</button>
+                                </div>
+                            }
+                            else if (!string.IsNullOrWhiteSpace(request.AdminComment))
+                            {
+                                <p class="student-verification-admin-comment">@request.AdminComment</p>
+                            }
+                            @if (request.ReviewedAt is not null)
+                            {
+                                <small>Решение: @request.ReviewedAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</small>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody></table></div>
+        }
+    </section>
+
+    <section class="admin-section" id="admin-complaints">
+        <div class="admin-section-head"><div><span class="section-index">01 / МОДЕРАЦИЯ</span><h2>Жалобы пользователей</h2><p>В зачёт автоблокировки идут только одобренные жалобы от разных пользователей.</p></div><span class="count-label">@_pendingCount ожидают</span></div>
+        @if (_complaints.Count == 0)
+        {
+            <div class="editorial-empty compact">Новых жалоб нет.</div>
+        }
+        else
+        {
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>На кого</th><th>Кто пожаловался</th><th>Причина и детали</th><th>Статус</th><th>Действие</th></tr></thead><tbody>
+                @foreach (var complaint in _complaints)
+                {
+                    var targetName = _profileNames.GetValueOrDefault(complaint.TargetUserId, "Пользователь");
+                    var reporterName = _profileNames.GetValueOrDefault(complaint.ReporterUserId, "Участник");
+                    var approved = _approvedCounts.GetValueOrDefault(complaint.TargetUserId, 0);
+                    <tr><td><strong>@targetName</strong><small>@_userEmails.GetValueOrDefault(complaint.TargetUserId, "")</small><small>@approved / 5 одобрено</small></td><td>@reporterName<small>@_userEmails.GetValueOrDefault(complaint.ReporterUserId, "")</small></td><td><strong>@complaint.Reason</strong><p>@(string.IsNullOrWhiteSpace(complaint.Details) ? "Без дополнительных подробностей." : complaint.Details)</p><small>@complaint.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</small>
+                        @if (_complaintEvidence.TryGetValue(complaint.Id, out var evidenceItems))
+                        {
+                            <div class="admin-complaint-evidence">
+                                @foreach (var evidence in evidenceItems)
+                                {
+                                    var evidenceUrl = $"/admin/complaints/{complaint.Id}/evidence/{evidence.Id}";
+                                    @if (evidence.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <a href="@evidenceUrl" target="_blank" rel="noopener noreferrer"><img src="@evidenceUrl" alt="@evidence.FileName" loading="lazy" /></a>
+                                    }
+                                    else
+                                    {
+                                        <video controls preload="metadata" src="@evidenceUrl"></video>
+                                        <small>@evidence.FileName</small>
+                                    }
+                                }
+                            </div>
+                        }
+                    </td><td><span class="admin-status @ComplaintStatusClass(complaint.Status)">@ComplaintStatusLabel(complaint.Status)</span></td><td>@if (complaint.Status == ComplaintStatus.Pending){<div class="admin-actions"><button class="button-dark small" @onclick="() => ReviewComplaintAsync(complaint.Id, true)">Одобрить</button><button class="button-outline small" @onclick="() => ReviewComplaintAsync(complaint.Id, false)">Отклонить</button></div>}</td></tr>
+                }
+            </tbody></table></div>
+        }
+    </section>
+
+    <section class="admin-section" id="admin-appeals">
+        <div class="admin-section-head"><div><span class="section-index">02 / ОБРАЩЕНИЯ</span><h2>Апелляции по блокировкам</h2><p>Апелляции отправляются из учётной записи VK ID. Одобрение снимает блокировку.</p></div><span class="count-label">@_pendingAppealsCount ожидают</span></div>
+        @if (_banAppeals.Count == 0)
+        {
+            <div class="editorial-empty compact">Апелляций пока нет.</div>
+        }
+        else
+        {
+            <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Пользователь</th><th>Имя в апелляции</th><th>Сообщение</th><th>Дата</th><th>Статус / действие</th></tr></thead><tbody>
+                @foreach (var appeal in _banAppeals)
+                {
+                    var userName = _profileNames.GetValueOrDefault(appeal.UserId, "Пользователь");
+                    <tr>
+                        <td><strong>@userName</strong><small>@_userEmails.GetValueOrDefault(appeal.UserId, "")</small></td>
+                        <td>@appeal.FullName</td>
+                        <td><p>@appeal.Message</p></td>
+                        <td>@appeal.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                        <td>
+                            <span class="admin-status @BanAppealStatusClass(appeal.Status)">@BanAppealStatusLabel(appeal.Status)</span>
+                            @if (appeal.Status == BanAppealStatus.Pending)
+                            {
+                                <div class="admin-actions">
+                                    <button type="button" class="button-dark small" @onclick="() => ReviewBanAppealAsync(appeal.Id, true)">Одобрить и разблокировать</button>
+                                    <button type="button" class="button-outline small" @onclick="() => ReviewBanAppealAsync(appeal.Id, false)">Отклонить</button>
+                                </div>
+                            }
+                            else if (appeal.ReviewedAt is not null)
+                            {
+                                <small>@appeal.ReviewedAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</small>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody></table></div>
+        }
+    </section>
+
+    <section class="admin-section" id="admin-access">
+        <div class="admin-section-head"><div><span class="section-index">03 / УПРАВЛЕНИЕ ДОСТУПОМ</span><h2>Блокировка учётных записей</h2><p>Автоматическая блокировка после пяти одобренных жалоб. Ручная блокировка и разблокировка доступны администратору в любой момент.</p></div></div>
+        <div class="admin-manual-ban">
+            <label>Электронная почта учётной записи<input class="editorial-input" @bind="_lookupEmail" placeholder="student@example.com" /></label>
+            <label>Причина блокировки<input class="editorial-input" @bind="_manualBanReason" placeholder="Причина (для внутреннего журнала)" /></label>
+            <button class="button-dark" @onclick="FindUserAsync">Найти учётную запись ↗</button>
+        </div>
+        @if (_foundUser is not null)
+        {
+            <div class="admin-found-user"><div><strong>@(_foundUser.Profile?.FullName ?? _foundUser.Email)</strong><small>@_foundUser.Email</small><span class="admin-status @(_foundUser.IsBanned ? "status-danger" : "status-success")">@(_foundUser.IsBanned ? "Заблокирован" : "Активен")</span></div>
+                @if (_foundUser.IsBanned){<button class="button-dark small" @onclick="() => SetBanStateAsync(_foundUser.Id, false, string.Empty)">Разблокировать</button>}
+                else{<button class="button-outline small" @onclick="() => SetBanStateAsync(_foundUser.Id, true, _manualBanReason)">Заблокировать вручную</button>}
+            </div>
+        }
+        <div class="admin-banned-list"><h3>Заблокированные учётные записи</h3>
+            @if (_bannedUsers.Count == 0){<p class="muted-text">Сейчас заблокированных учётных записей нет.</p>}
+            @foreach (var user in _bannedUsers)
+            {
+                <div class="admin-user-row"><span><strong>@(user.Profile?.FullName ?? user.Email)</strong><small>@user.Email · @user.BanReason</small></span><button class="button-light small" @onclick="() => SetBanStateAsync(user.Id, false, string.Empty)">Разблокировать</button></div>
+            }
+        </div>
+    </section>
+
+    <section class="admin-section" id="admin-teams">
+        <div class="admin-section-head"><div><span class="section-index">04 / КОМАНДЫ</span><h2>Управление командами</h2><p>Просмотр участников, открытие и закрытие набора, удаление команд при нарушениях.</p></div><span class="count-label">@_adminTeams.Count команд</span></div>
+        @if (_adminTeams.Count == 0)
+        {
+            <div class="editorial-empty compact">Пока никто не создал команду.</div>
+        }
+        else
+        {
+            <div class="admin-team-list">
+                @foreach (var team in _adminTeams)
+                {
+                    <button type="button" class="admin-team-card" @onclick="() => OpenTeamModal(team)">
+                        <span class="admin-team-card-main">
+                            <strong>@team.Name</strong>
+                            <span>@team.EventTitle</span>
+                            <small>Капитан: @team.OwnerName · @team.Members.Count / @team.MaxMembers участников</small>
+                            @if (!string.IsNullOrWhiteSpace(team.Description)) { <small>@team.Description</small> }
+                            @if (!string.IsNullOrWhiteSpace(team.RequiredRolesJson)) { <small>Требования: @team.RequiredRolesJson</small> }
+                        </span>
+                        <span class="admin-team-card-status">
+                            <span class="admin-status @(team.IsOpen ? "status-success" : "status-muted")">@(team.IsOpen ? "Набор открыт" : "Набор закрыт")</span>
+                            <span class="text-arrow">Открыть карточку <b>↗</b></span>
+                        </span>
+                    </button>
+                }
+            </div>
+        }
+    </section>
+
+    <section class="admin-section">
+        <div class="admin-section-head"><div><span class="section-index">05 / АФИША И КАРТА</span><h2>Привязка мероприятий к корпусам</h2><p>Выбери площадку университета и здание для события из афиши. Сохранённая привязка используется на интерактивной карте.</p></div></div>
+        @if (_eventLoading){<div class="loading-line">Получаем мероприятия…</div>}
+        else if (_events.Count == 0){<div class="editorial-empty compact">Не удалось загрузить список. Проверь доступность афиши ДГТУ.</div>}
+        else
+        {
+            <div class="venue-admin-list">
+                @foreach (var ev in _events)
+                {
+                    <div class="venue-admin-row">
+                        <div><strong>@ev.Title</strong><small><span class="event-category-label">@ev.Category@if (ev.IsTop) { <span class="event-top-indicator"> · В топе</span> }</span> · @ev.DateText · @ev.Location</small></div>
+                        <select class="editorial-select" value="@GetVenueValue(ev.Title)" @onchange="args => SaveVenueOverrideAsync(ev.Title, args.Value?.ToString() ?? string.Empty)">
+                            <option value="">Автоопределение</option>
+                            @foreach (var option in VenueOptions){<option value="@option.Value">@option.Label</option>}
+                        </select>
+                        <div class="venue-admin-actions">
+                            <button type="button" class="button-outline small" @onclick="() => BeginEditMappedEvent(ev)">Редактировать</button>
+                            <button type="button" class="button-outline small event-delete-button" @onclick="() => DeleteMappedEventAsync(ev)">Удалить</button>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </section>
+
+    @if (_editingMappedEvent is not null)
+    {
+        <div class="editorial-modal-backdrop" role="presentation">
+            <section class="editorial-modal admin-event-edit-modal" role="dialog" aria-modal="true" aria-labelledby="admin-event-edit-title">
+                <button type="button" class="modal-close" aria-label="Закрыть" @onclick="CancelMappedEventEdit">×</button>
+                <span class="section-index">АФИША И КАРТА / РЕДАКТИРОВАНИЕ</span>
+                <h2 id="admin-event-edit-title">Изменить мероприятие</h2>
+                <EditForm Model="_mappedEventEditForm" OnValidSubmit="SaveMappedEventAsync">
+                    <DataAnnotationsValidator />
+                    <ValidationSummary />
+                    <div class="admin-event-form">
+                        <label>Название мероприятия
+                            <InputText class="editorial-input" maxlength="250" @bind-Value="_mappedEventEditForm.Title" />
+                            <ValidationMessage For="@(() => _mappedEventEditForm.Title)" />
+                        </label>
+                        <label>Категория
+                            <InputText class="editorial-input" maxlength="80" @bind-Value="_mappedEventEditForm.Category" />
+                            <ValidationMessage For="@(() => _mappedEventEditForm.Category)" />
+                        </label>
+                        <label>Дата и время
+                            @if (_editingMappedEvent.IsManual)
+                            {
+                                <InputDate class="editorial-input" Type="InputDateType.DateTimeLocal" @bind-Value="_mappedEventEditForm.EventDate" />
+                            }
+                            else
+                            {
+                                <InputText class="editorial-input" maxlength="150" @bind-Value="_mappedEventEditForm.DateText" />
+                            }
+                        </label>
+                        <label>Место проведения
+                            <InputText class="editorial-input" maxlength="500" @bind-Value="_mappedEventEditForm.Location" />
+                            <ValidationMessage For="@(() => _mappedEventEditForm.Location)" />
+                        </label>
+                        <label class="wide">Описание
+                            <InputTextArea class="editorial-input" rows="5" maxlength="6000" @bind-Value="_mappedEventEditForm.Body" />
+                            <ValidationMessage For="@(() => _mappedEventEditForm.Body)" />
+                        </label>
+                        <label class="admin-event-featured"><InputCheckbox @bind-Value="_mappedEventEditForm.IsTop" /> Показывать в топе афиши, независимо от фильтров</label>
+                        <div class="admin-event-submit wide">
+                            <button type="button" class="button-outline" @onclick="CancelMappedEventEdit">Отмена</button>
+                            <button type="submit" class="button-dark" disabled="@_savingMappedEvent">Сохранить</button>
+                        </div>
+                    </div>
+                </EditForm>
+            </section>
+        </div>
+    }
+
+    @if (_showUsersModal)
+    {
+        <div class="admin-modal-backdrop" @onclick="CloseUsersModal">
+            <section class="admin-users-modal" role="dialog" aria-modal="true" aria-labelledby="admin-users-title" @onclick:stopPropagation="true">
+                <button type="button" class="modal-close" aria-label="Закрыть" @onclick="CloseUsersModal">×</button>
+                <span class="section-index">DEGA.TEAM / ПОЛЬЗОВАТЕЛИ</span>
+                <h2 id="admin-users-title">Все зарегистрированные пользователи</h2>
+                <div class="admin-users-feed">
+                    @foreach (var user in _allUsers)
+                    {
+                        var name = user.Profile?.FullName ?? user.Email;
+                        <a class="admin-user-card" href="@($"/profile/{user.Id}")">
+                            <img src="@(string.IsNullOrWhiteSpace(user.Profile?.AvatarUrl) ? "/images/avatars/default.svg" : user.Profile.AvatarUrl)" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="" />
+                            <span><strong>@name</strong><small>@user.Email</small></span>
+                            <span class="admin-status @(user.IsBanned ? "status-danger" : "status-success")">@(user.IsBanned ? "Заблокирован" : "Активен")</span>
+                            <b>↗</b>
+                        </a>
+                    }
+                </div>
+            </section>
+        </div>
+    }
+
+    @if (_selectedAdminTeam is not null)
+    {
+        <div class="admin-modal-backdrop" @onclick="CloseTeamModal">
+            <section class="editorial-modal admin-team-modal" role="dialog" aria-modal="true" aria-labelledby="admin-team-title" @onclick:stopPropagation="true">
+                <button type="button" class="modal-close" aria-label="Закрыть" @onclick="CloseTeamModal">×</button>
+                <span class="section-index">КОМАНДА / @(_selectedAdminTeam.IsOpen ? "НАБОР ОТКРЫТ" : "НАБОР ЗАКРЫТ")</span>
+                <h2 id="admin-team-title">@_selectedAdminTeam.Name</h2>
+                <div class="team-detail-event"><span>МЕРОПРИЯТИЕ</span><strong>@_selectedAdminTeam.EventTitle</strong></div>
+                <div class="team-detail-vacancies"><span>ОПИСАНИЕ</span><p>@(string.IsNullOrWhiteSpace(_selectedAdminTeam.Description) ? "Описание не указано." : _selectedAdminTeam.Description)</p></div>
+                <div class="team-detail-vacancies"><span>ВАКАНСИИ И ТРЕБОВАНИЯ</span><p>@(string.IsNullOrWhiteSpace(_selectedAdminTeam.RequiredRolesJson) ? "Требования не указаны." : _selectedAdminTeam.RequiredRolesJson)</p></div>
+                <div class="team-members-heading"><h3>Состав команды</h3><span>@_selectedAdminTeam.Members.Count / @_selectedAdminTeam.MaxMembers</span></div>
+                <div class="team-members-list">
+                    @foreach (var member in _selectedAdminTeam.Members)
+                    {
+                        var profile = _adminMemberProfiles.GetValueOrDefault(member.UserId);
+                        <a class="team-member-row" href="@($"/profile/{member.UserId}")">
+                            <div class="team-member-info">
+                                <img src="@(string.IsNullOrWhiteSpace(profile?.AvatarUrl) ? "/images/avatars/default.svg" : profile.AvatarUrl)" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="" />
+                                <span><strong>@(profile?.FullName ?? "Участник")</strong><small>@(profile?.Faculty ?? "ДГТУ") · @member.Role</small></span>
+                            </div>
+                            <b>Перейти в профиль ↗</b>
+                        </a>
+                    }
+                </div>
+                <div class="admin-team-modal-actions">
+                    <button type="button" class="button-outline" @onclick="() => SetTeamOpenAsync(_selectedAdminTeam.Id, !_selectedAdminTeam.IsOpen)">@(_selectedAdminTeam.IsOpen ? "Закрыть набор" : "Открыть набор")</button>
+                    <button type="button" class="button-danger" @onclick="() => DeleteTeamAsync(_selectedAdminTeam.Id)">Удалить команду</button>
+                </div>
+            </section>
+        </div>
+    }
+
+    <section class="admin-section">
+        <div class="admin-section-head"><div><span class="section-index">06 / РУЧНОЕ СОБЫТИЕ</span><h2>Добавить мероприятие</h2><p>Создай событие для афиши и укажи корпус, чтобы оно появилось на карте и было доступно для записи и поиска команд.</p></div></div>
+        <EditForm Model="_manualEventForm" OnValidSubmit="SaveManualEventAsync">
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+            <div class="admin-event-form">
+                <label>Название мероприятия
+                    <InputText class="editorial-input" maxlength="250" @bind-Value="_manualEventForm.Title" />
+                    <ValidationMessage For="@(() => _manualEventForm.Title)" />
+                </label>
+                <label>Категория
+                    <InputText class="editorial-input" placeholder="Например: Конференция, Конкурс, Афиша" @bind-Value="_manualEventForm.Category" />
+                    <ValidationMessage For="@(() => _manualEventForm.Category)" />
+                </label>
+                <label>Дата и время
+                    <InputDate class="editorial-input" Type="InputDateType.DateTimeLocal" @bind-Value="_manualEventForm.EventDate" />
+                    <ValidationMessage For="@(() => _manualEventForm.EventDate)" />
+                </label>
+                <label>Место проведения / адрес
+                    <InputText class="editorial-input" placeholder="ДГТУ, пл. Гагарина, 1" @bind-Value="_manualEventForm.Location" />
+                    <ValidationMessage For="@(() => _manualEventForm.Location)" />
+                </label>
+                <label>Площадка университета и здание на карте
+                    <InputSelect class="editorial-select" @bind-Value="_manualVenueValue">
+                        @foreach (var option in VenueOptions)
+                        {
+                            <option value="@option.Value">@option.Label</option>
+                        }
+                    </InputSelect>
+                </label>
+                <label>Загрузить изображение (необязательно)
+                    <InputFile @key="_manualImageInputKey" class="editorial-input" accept="image/png,image/jpeg,image/webp" OnChange="OnManualEventImageChangeAsync" />
+                    <small>PNG, JPEG или WebP, до 5 МБ.</small>
+                    @if (_manualEventImageFile is not null) { <small>Выбрано: @_manualEventImageFile.Name</small> }
+                    @if (!string.IsNullOrWhiteSpace(_manualEventImageError)) { <small class="validation-message">@_manualEventImageError</small> }
+                </label>
+                <label>Ссылка на источник (необязательно)
+                    <InputText class="editorial-input" type="url" placeholder="https://..." @bind-Value="_manualEventForm.SourceUrl" />
+                </label>
+                <label class="wide">Описание
+                    <InputTextArea class="editorial-input" rows="5" maxlength="6000" @bind-Value="_manualEventForm.Description" />
+                    <ValidationMessage For="@(() => _manualEventForm.Description)" />
+                </label>
+                <label class="admin-event-featured"><InputCheckbox @bind-Value="_manualEventForm.IsFeatured" /> Отметить как рекомендуемое</label>
+                <label class="admin-event-featured"><InputCheckbox @bind-Value="_manualEventForm.IsTop" /> Показывать в топе афиши, независимо от фильтров</label>
+                <div class="admin-event-submit"><button type="submit" class="button-dark" disabled="@_savingManualEvent">Добавить в афишу ↗</button></div>
+            </div>
+        </EditForm>
+
+        @if (_manualEvents.Count > 0)
+        {
+            <div class="admin-manual-event-list">
+                <h3>Добавленные вручную мероприятия</h3>
+                @foreach (var manualEvent in _manualEvents)
+                {
+                    <article>
+                        <div>
+                            <strong>@manualEvent.Title</strong>
+                            <small><span class="event-category-label">@manualEvent.Category@if (manualEvent.IsTop) { <span class="event-top-indicator"> · В топе</span> }</span> · @FormatManualEventDate(manualEvent.EventDate) · @manualEvent.Location</small>
+                            @if (!string.IsNullOrWhiteSpace(manualEvent.Description)) { <p>@manualEvent.Description</p> }
+                            @if (!string.IsNullOrWhiteSpace(manualEvent.SourceUrl)) { <a href="@manualEvent.SourceUrl" target="_blank" rel="noopener noreferrer">Открыть источник ↗</a> }
+                        </div>
+                        @if (manualEvent.IsFeatured) { <span class="admin-status status-success">Рекомендуемое</span> }
+                    </article>
+                }
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    private const long MaxManualImageBytes = 5 * 1024 * 1024;
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    private string _adminEmail = "";
+    private List<UserComplaint> _complaints = [];
+    private List<BanAppeal> _banAppeals = [];
+    private List<StudentVerificationReview> _studentVerificationReviews = [];
+    private Dictionary<int, string> _studentVerificationComments = [];
+    private Dictionary<int, StudentVerificationForm> _studentVerificationForms = [];
+    private Dictionary<int, List<ComplaintEvidenceInfo>> _complaintEvidence = [];
+    private List<ApplicationUser> _bannedUsers = [];
+    private Dictionary<string, string> _profileNames = [];
+    private Dictionary<string, string?> _userEmails = [];
+    private Dictionary<string, int> _approvedCounts = [];
+    private List<DstuNewsItem> _events = [];
+    private List<Event> _manualEvents = [];
+    private List<EventVenueOverride> _venueOverrides = [];
+    private List<Team> _adminTeams = [];
+    private ApplicationUser? _foundUser;
+    private List<ApplicationUser> _allUsers = [];
+    private Dictionary<string, UserProfile> _adminMemberProfiles = [];
+    private Team? _selectedAdminTeam;
+    private bool _showUsersModal;
+
+    private string _lookupEmail = "";
+    private string _manualBanReason = "";
+    private string _statusMessage = "";
+    private string _manualVenueValue = "gagarina|main";
+    private ManualEventForm _manualEventForm = new();
+    private DstuNewsItem? _editingMappedEvent;
+    private MappedEventEditForm _mappedEventEditForm = new();
+    private IBrowserFile? _manualEventImageFile;
+    private string? _manualEventImageExtension;
+    private string _manualEventImageError = "";
+    private bool _savingManualEvent;
+    private bool _savingMappedEvent;
+    private int _manualImageInputKey;
+    private int _usersCount, _teamsCount, _pendingCount, _bannedCount, _pendingAppealsCount, _pendingStudentVerificationCount;
+    private bool _eventLoading = true;
+    private sealed record ComplaintEvidenceInfo(int Id, string FileName, string ContentType);
+    private sealed record StudentVerificationReview(
+        int Id,
+        string UserId,
+        string? Email,
+        string? FullName,
+        string? Faculty,
+        int? Course,
+        StudentVerificationStatus Status,
+        DateTime SubmittedAt,
+        string? AdminComment,
+        DateTime? ReviewedAt);
+    private sealed class StudentVerificationForm
+    {
+        public string FullName { get; set; } = "";
+        public string Faculty { get; set; } = "";
+        public int? Course { get; set; }
+    }
+
+    private sealed class ManualEventForm
+    {
+        [Required(ErrorMessage = "Укажи название мероприятия.")]
+        [StringLength(250, ErrorMessage = "Название не должно превышать 250 символов.")]
+        public string Title { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Укажи категорию.")]
+        [StringLength(80, ErrorMessage = "Категория не должна превышать 80 символов.")]
+        public string Category { get; set; } = "Афиша";
+
+        [Required(ErrorMessage = "Укажи дату и время.")]
+        public DateTime? EventDate { get; set; } = DateTime.Today.AddDays(1).AddHours(12);
+
+        [Required(ErrorMessage = "Укажи место проведения.")]
+        [StringLength(500, ErrorMessage = "Место проведения не должно превышать 500 символов.")]
+        public string Location { get; set; } = string.Empty;
+
+        [StringLength(6000, ErrorMessage = "Описание не должно превышать 6000 символов.")]
+        public string Description { get; set; } = string.Empty;
+
+        public string SourceUrl { get; set; } = string.Empty;
+        public bool IsFeatured { get; set; }
+        public bool IsTop { get; set; }
+    }
+
+    private sealed class MappedEventEditForm
+    {
+        [Required(ErrorMessage = "Укажи название мероприятия.")]
+        [StringLength(250, ErrorMessage = "Название не должно превышать 250 символов.")]
+        public string Title { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Укажи категорию.")]
+        [StringLength(80, ErrorMessage = "Категория не должна превышать 80 символов.")]
+        public string Category { get; set; } = string.Empty;
+
+        [StringLength(150, ErrorMessage = "Дата не должна превышать 150 символов.")]
+        public string DateText { get; set; } = string.Empty;
+
+        public DateTime? EventDate { get; set; }
+
+        [Required(ErrorMessage = "Укажи место проведения.")]
+        [StringLength(500, ErrorMessage = "Место проведения не должно превышать 500 символов.")]
+        public string Location { get; set; } = string.Empty;
+
+        [StringLength(6000, ErrorMessage = "Описание не должно превышать 6000 символов.")]
+        public string Body { get; set; } = string.Empty;
+        public bool IsTop { get; set; }
+    }
+
+    private sealed record VenueOption(string Value, string Label);
+    private readonly List<VenueOption> VenueOptions =
+    [
+        new("gagarina|main", "Площадь Гагарина 1"),
+        new("gagarina|congress", "Площадь Гагарина 1 · Конгресс-холл"),
+        new("gagarina|manege", "Площадь Гагарина 1 · Манеж ДГТУ"),
+        new("gagarina|building8", "Площадь Гагарина 1 · 8 корпус"),
+        new("gagarina|mediapark", "Площадь Гагарина 1 · Медиа парк"),
+        new("gagarina|park", "Площадь Гагарина 1 · Парк ДГТУ"),
+        new("zhuravleva|main", "Переулок Журавлёва 33"),
+        new("sovetov|building10", "ул. Страны Советов 1")
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthStateTask is not null) _adminEmail = (await AuthStateTask).User.Identity?.Name ?? "";
+        await LoadDashboardAsync();
+        try { _events = await NewsService.GetUpcomingEventsAsync(); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            _events = [];
+            _statusMessage = "Афиша ДГТУ сейчас недоступна. Ручные мероприятия можно добавлять.";
+        }
+        await LoadManualEventsAsync();
+        _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
+        _eventLoading = false;
+    }
+
+    private async Task LoadManualEventsAsync()
+    {
+        var deletedEventKeys = await Db.EventAdminOverrides.AsNoTracking()
+            .Where(item => item.IsDeleted)
+            .Select(item => item.EventKey)
+            .ToListAsync();
+        var query = Db.Events.AsNoTracking()
+            .Where(item => item.ExternalId.StartsWith(Event.ManualExternalIdPrefix));
+        if (deletedEventKeys.Count > 0)
+            query = query.Where(item => !deletedEventKeys.Contains(item.ExternalId));
+        _manualEvents = await query.OrderByDescending(item => item.EventDate).ToListAsync();
+    }
+
+    private static string GetMappedEventKey(DstuNewsItem item) => item.AdminKey ?? item.Url;
+
+    private void BeginEditMappedEvent(DstuNewsItem item)
+    {
+        _editingMappedEvent = item;
+        var eventDate = item.ParsedDate;
+        if (eventDate.HasValue && !item.IsManual && eventDate.Value.Kind == DateTimeKind.Utc)
+            eventDate = DateTime.SpecifyKind(eventDate.Value, DateTimeKind.Utc).ToLocalTime();
+
+        _mappedEventEditForm = new MappedEventEditForm
+        {
+            Title = item.Title,
+            Category = item.Category,
+            DateText = item.DateText,
+            EventDate = eventDate,
+            Location = item.Location,
+            Body = item.Body,
+            IsTop = item.IsTop
+        };
+    }
+
+    private void CancelMappedEventEdit()
+    {
+        _editingMappedEvent = null;
+        _mappedEventEditForm = new MappedEventEditForm();
+    }
+
+    private async Task SaveMappedEventAsync()
+    {
+        if (_savingMappedEvent || _editingMappedEvent is null) return;
+        _savingMappedEvent = true;
+        try
+        {
+            var item = _editingMappedEvent;
+            var eventKey = GetMappedEventKey(item);
+            if (string.IsNullOrWhiteSpace(eventKey))
+            {
+                _statusMessage = "Не удалось определить мероприятие для редактирования.";
+                return;
+            }
+
+            var title = _mappedEventEditForm.Title.Trim();
+            if (_events.Any(other =>
+                    GetMappedEventKey(other) != eventKey &&
+                    other.Title.Equals(title, StringComparison.OrdinalIgnoreCase)) ||
+                await Db.Events.AnyAsync(other =>
+                    other.ExternalId != eventKey &&
+                    other.Title.ToLower() == title.ToLower()))
+            {
+                _statusMessage = "Мероприятие с таким названием уже существует.";
+                return;
+            }
+
+            string dateText;
+            DateTime? parsedDate;
+            DateTime? localManualDate = null;
+            if (item.IsManual)
+            {
+                if (_mappedEventEditForm.EventDate is not DateTime eventDate)
+                {
+                    _statusMessage = "Укажи дату и время мероприятия.";
+                    return;
+                }
+
+                localManualDate = DateTime.SpecifyKind(eventDate, DateTimeKind.Local);
+                parsedDate = localManualDate.Value.ToUniversalTime();
+                dateText = localManualDate.Value.ToString("d MMMM yyyy", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+            }
+            else
+            {
+                dateText = _mappedEventEditForm.DateText.Trim();
+                if (string.IsNullOrWhiteSpace(dateText))
+                {
+                    _statusMessage = "Укажи дату мероприятия.";
+                    return;
+                }
+
+                parsedDate = DateTime.TryParse(
+                    dateText,
+                    System.Globalization.CultureInfo.GetCultureInfo("ru-RU"),
+                    System.Globalization.DateTimeStyles.AllowWhiteSpaces,
+                    out var parsedLocalDate)
+                    ? DateTime.SpecifyKind(parsedLocalDate, DateTimeKind.Local).ToUniversalTime()
+                    : null;
+            }
+
+            var titleChanged = !item.Title.Equals(title, StringComparison.Ordinal);
+            if (titleChanged)
+            {
+                if (await Db.Teams.AnyAsync(team => team.EventTitle == title) ||
+                    await Db.EventRegistrations.AnyAsync(registration => registration.EventTitle == title) ||
+                    await Db.EventVenueOverrides.AnyAsync(venue => venue.EventTitle == title))
+                {
+                    _statusMessage = "Нельзя изменить название: с таким названием уже связаны записи, команды или привязка к корпусу.";
+                    return;
+                }
+            }
+
+            var adminId = await Db.Users.Where(user => user.Email == _adminEmail).Select(user => user.Id).FirstOrDefaultAsync();
+            var newTitle = title;
+            var newCategory = _mappedEventEditForm.Category.Trim();
+            var newLocation = _mappedEventEditForm.Location.Trim();
+            var newBody = _mappedEventEditForm.Body.Trim();
+            if (item.IsManual)
+            {
+                var manualEvent = await Db.Events.FirstOrDefaultAsync(existing => existing.ExternalId == eventKey);
+                if (manualEvent is null)
+                {
+                    _statusMessage = "Мероприятие больше не найдено.";
+                    return;
+                }
+
+                manualEvent.Title = newTitle;
+                manualEvent.Category = newCategory;
+                manualEvent.EventDate = parsedDate!.Value;
+                manualEvent.Location = newLocation;
+                manualEvent.Description = newBody;
+                manualEvent.IsTop = _mappedEventEditForm.IsTop;
+            }
+            else
+            {
+                var eventOverride = await Db.EventAdminOverrides.FirstOrDefaultAsync(existing => existing.EventKey == eventKey);
+                if (eventOverride is null)
+                {
+                    eventOverride = new EventAdminOverride { EventKey = eventKey };
+                    Db.EventAdminOverrides.Add(eventOverride);
+                }
+
+                eventOverride.Title = newTitle;
+                eventOverride.Category = newCategory;
+                eventOverride.DateText = dateText;
+                eventOverride.Location = newLocation;
+                eventOverride.Body = newBody;
+                eventOverride.ParsedDate = parsedDate;
+                eventOverride.IsDeleted = false;
+                eventOverride.IsTop = _mappedEventEditForm.IsTop;
+                eventOverride.UpdatedAt = DateTime.UtcNow;
+                eventOverride.UpdatedByUserId = adminId;
+            }
+
+            if (titleChanged)
+            {
+                var venue = await Db.EventVenueOverrides.FirstOrDefaultAsync(existing => existing.EventTitle == item.Title);
+                if (venue is not null) venue.EventTitle = newTitle;
+
+                var registrations = await Db.EventRegistrations.Where(existing => existing.EventTitle == item.Title).ToListAsync();
+                foreach (var registration in registrations) registration.EventTitle = newTitle;
+                foreach (var registration in registrations) registration.EventDateText = dateText;
+                var teams = await Db.Teams.Where(existing => existing.EventTitle == item.Title).ToListAsync();
+                foreach (var team in teams) team.EventTitle = newTitle;
+            }
+            else
+            {
+                var registrations = await Db.EventRegistrations.Where(existing => existing.EventTitle == newTitle).ToListAsync();
+                foreach (var registration in registrations) registration.EventDateText = dateText;
+            }
+
+            await Db.SaveChangesAsync();
+            CancelMappedEventEdit();
+            await ReloadMappedEventsAsync();
+            _statusMessage = $"Мероприятие «{newTitle}» сохранено.";
+        }
+        finally
+        {
+            _savingMappedEvent = false;
+        }
+    }
+
+    private async Task DeleteMappedEventAsync(DstuNewsItem item)
+    {
+        var confirmed = await JS.InvokeAsync<bool>("confirm", $"Удалить мероприятие «{item.Title}» из афиши и карты? Действие нельзя отменить.");
+        if (!confirmed) return;
+
+        var eventKey = GetMappedEventKey(item);
+        if (string.IsNullOrWhiteSpace(eventKey))
+        {
+            _statusMessage = "Не удалось определить мероприятие для удаления.";
+            return;
+        }
+
+        var eventOverride = await Db.EventAdminOverrides.FirstOrDefaultAsync(existing => existing.EventKey == eventKey);
+        if (eventOverride is null)
+        {
+            eventOverride = new EventAdminOverride { EventKey = eventKey };
+            Db.EventAdminOverrides.Add(eventOverride);
+        }
+
+        eventOverride.Title = item.Title;
+        eventOverride.Category = item.Category;
+        eventOverride.DateText = item.DateText;
+        eventOverride.Location = item.Location;
+        eventOverride.Body = item.Body;
+        eventOverride.ParsedDate = item.ParsedDate;
+        eventOverride.IsDeleted = true;
+        eventOverride.UpdatedAt = DateTime.UtcNow;
+        eventOverride.UpdatedByUserId = await Db.Users.Where(user => user.Email == _adminEmail).Select(user => user.Id).FirstOrDefaultAsync();
+
+        var venue = await Db.EventVenueOverrides.FirstOrDefaultAsync(existing => existing.EventTitle == item.Title);
+        if (venue is not null) Db.EventVenueOverrides.Remove(venue);
+
+        await Db.SaveChangesAsync();
+        if (_editingMappedEvent is not null && GetMappedEventKey(_editingMappedEvent) == eventKey)
+            CancelMappedEventEdit();
+        await ReloadMappedEventsAsync();
+        _statusMessage = $"Мероприятие «{item.Title}» удалено из афиши и карты.";
+    }
+
+    private async Task ReloadMappedEventsAsync()
+    {
+        _events = await NewsService.GetUpcomingEventsAsync();
+        _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
+        await LoadManualEventsAsync();
+    }
+
+    private async Task SaveManualEventAsync()
+    {
+        if (_savingManualEvent) return;
+        _savingManualEvent = true;
+        (string Url, string PhysicalPath)? savedImage = null;
+        try
+        {
+            var title = _manualEventForm.Title.Trim();
+            if (_manualEventForm.EventDate is not DateTime eventDate || eventDate <= DateTime.Now)
+            {
+                _statusMessage = "Укажи дату и время в будущем.";
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_manualEventImageError))
+            {
+                _statusMessage = _manualEventImageError;
+                return;
+            }
+
+            if (!IsValidOptionalUrl(_manualEventForm.SourceUrl))
+            {
+                _statusMessage = "Ссылка на источник должна быть корректным адресом HTTP или HTTPS.";
+                return;
+            }
+
+            if (_events.Any(item => item.Title.Equals(title, StringComparison.OrdinalIgnoreCase)) ||
+                _manualEvents.Any(item => item.Title.Equals(title, StringComparison.OrdinalIgnoreCase)))
+            {
+                _statusMessage = "Мероприятие с таким названием уже есть в афише.";
+                return;
+            }
+
+            var venue = VenueOptions.FirstOrDefault(option => option.Value == _manualVenueValue);
+            var venueParts = venue?.Value.Split('|', 2);
+            if (venueParts is not { Length: 2 })
+            {
+                _statusMessage = "Выбери площадку университета и здание на карте.";
+                return;
+            }
+
+            var titleKey = title.ToLowerInvariant();
+            if (await Db.Events.AnyAsync(item =>
+                    item.ExternalId.StartsWith(Event.ManualExternalIdPrefix) &&
+                    item.Title.ToLower() == titleKey))
+            {
+                _statusMessage = "Мероприятие с таким названием уже добавлено.";
+                return;
+            }
+
+            if (_manualEventImageFile is not null)
+            {
+                if (_manualEventImageExtension is null)
+                {
+                    _statusMessage = "Сначала выбери корректное изображение.";
+                    return;
+                }
+                savedImage = await SaveManualEventImageAsync(_manualEventImageFile, _manualEventImageExtension);
+            }
+
+            var localEvent = new Event
+            {
+                ExternalId = Event.ManualExternalIdPrefix + Guid.NewGuid().ToString("N"),
+                Title = title,
+                Category = _manualEventForm.Category.Trim(),
+                EventDate = DateTime.SpecifyKind(eventDate, DateTimeKind.Local).ToUniversalTime(),
+                Location = _manualEventForm.Location.Trim(),
+                Description = _manualEventForm.Description.Trim(),
+                ImageUrl = savedImage?.Url ?? "/images/events/dstu-banner.svg",
+                SourceUrl = _manualEventForm.SourceUrl.Trim(),
+                IsFeatured = _manualEventForm.IsFeatured,
+                IsTop = _manualEventForm.IsTop
+            };
+            var adminId = await Db.Users.Where(user => user.Email == _adminEmail).Select(user => user.Id).FirstOrDefaultAsync();
+
+            Db.Events.Add(localEvent);
+            Db.EventVenueOverrides.Add(new EventVenueOverride
+            {
+                EventTitle = title,
+                CampusId = venueParts[0],
+                BuildingId = venueParts[1],
+                UpdatedAt = DateTime.UtcNow,
+                UpdatedByUserId = adminId
+            });
+            try
+            {
+                await Db.SaveChangesAsync();
+            }
+            catch
+            {
+                if (savedImage is not null && File.Exists(savedImage.Value.PhysicalPath))
+                    File.Delete(savedImage.Value.PhysicalPath);
+                throw;
+            }
+
+            _manualEventForm = new ManualEventForm();
+            _manualVenueValue = VenueOptions[0].Value;
+            _manualEventImageFile = null;
+            _manualEventImageExtension = null;
+            _manualEventImageError = "";
+            _manualImageInputKey++;
+            await LoadManualEventsAsync();
+            _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
+            _events = await NewsService.GetUpcomingEventsAsync();
+            _statusMessage = $"Мероприятие «{title}» добавлено в афишу.";
+        }
+        finally
+        {
+            _savingManualEvent = false;
+        }
+    }
+
+    private async Task OnManualEventImageChangeAsync(InputFileChangeEventArgs args)
+    {
+        _manualEventImageFile = null;
+        _manualEventImageExtension = null;
+        _manualEventImageError = "";
+        var file = args.File;
+        if (file.Size is <= 0 or > MaxManualImageBytes)
+        {
+            _manualEventImageError = "Размер изображения должен быть больше 0 и не превышать 5 МБ.";
+            return;
+        }
+
+        try
+        {
+            var extension = await DetectManualImageExtensionAsync(file);
+            if (extension is null)
+            {
+                _manualEventImageError = "Поддерживаются только настоящие изображения PNG, JPEG и WebP.";
+                return;
+            }
+
+            _manualEventImageFile = file;
+            _manualEventImageExtension = extension;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            _manualEventImageError = "Не удалось прочитать изображение. Выбери файл ещё раз.";
+        }
+    }
+
+    private static async Task<string?> DetectManualImageExtensionAsync(IBrowserFile file)
+    {
+        await using var stream = file.OpenReadStream(MaxManualImageBytes);
+        var header = new byte[12];
+        var count = 0;
+        while (count < header.Length)
+        {
+            var read = await stream.ReadAsync(header.AsMemory(count));
+            if (read == 0) break;
+            count += read;
+        }
+
+        if (count >= 8 && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E &&
+            header[3] == 0x47 && header[4] == 0x0D && header[5] == 0x0A &&
+            header[6] == 0x1A && header[7] == 0x0A)
+            return ".png";
+        if (count >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF)
+            return ".jpg";
+        if (count >= 12 && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' &&
+            header[3] == 'F' && header[8] == 'W' && header[9] == 'E' &&
+            header[10] == 'B' && header[11] == 'P')
+            return ".webp";
+
+        return null;
+    }
+
+    private async Task<(string Url, string PhysicalPath)> SaveManualEventImageAsync(IBrowserFile file, string extension)
+    {
+        var directory = Path.Combine(Environment.WebRootPath, "images", "events");
+        Directory.CreateDirectory(directory);
+        var fileName = $"manual-{Guid.NewGuid():N}{extension}";
+        var physicalPath = Path.Combine(directory, fileName);
+        var completed = false;
+        try
+        {
+            await using var source = file.OpenReadStream(MaxManualImageBytes);
+            await using var destination = new FileStream(
+                physicalPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            await source.CopyToAsync(destination);
+            completed = true;
+            return ($"/images/events/{fileName}", physicalPath);
+        }
+        finally
+        {
+            if (!completed && File.Exists(physicalPath))
+                File.Delete(physicalPath);
+        }
+    }
+
+    private static bool IsValidOptionalUrl(string? value) =>
+        string.IsNullOrWhiteSpace(value) ||
+        (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps));
+
+    private static string FormatManualEventDate(DateTime date) =>
+        DateTime.SpecifyKind(date, DateTimeKind.Utc).ToLocalTime().ToString("dd.MM.yyyy HH:mm");
+
+    private async Task LoadDashboardAsync()
+    {
+        _usersCount = await Db.Users.CountAsync();
+        _teamsCount = await Db.Teams.CountAsync();
+        _pendingCount = await Db.UserComplaints.CountAsync(c => c.Status == ComplaintStatus.Pending);
+        _pendingStudentVerificationCount = await Db.StudentVerificationRequests.CountAsync(request => request.Status == StudentVerificationStatus.Pending);
+        _bannedCount = await Db.Users.CountAsync(u => u.IsBanned);
+        _allUsers = await Db.Users.Include(u => u.Profile).OrderBy(u => u.Profile != null ? u.Profile.FullName : u.Email).ToListAsync();
+        _complaints = await Db.UserComplaints.OrderBy(c => c.Status).ThenByDescending(c => c.CreatedAt).Take(100).ToListAsync();
+        _banAppeals = await Db.BanAppeals.OrderBy(appeal => appeal.Status).ThenByDescending(appeal => appeal.CreatedAt).ToListAsync();
+        _pendingAppealsCount = _banAppeals.Count(appeal => appeal.Status == BanAppealStatus.Pending);
+        _studentVerificationReviews = await (
+            from request in Db.StudentVerificationRequests.AsNoTracking()
+            join user in Db.Users.AsNoTracking() on request.UserId equals user.Id
+            join verificationProfile in Db.UserProfiles.AsNoTracking() on request.UserId equals verificationProfile.UserId into verificationProfiles
+            from verificationProfile in verificationProfiles.DefaultIfEmpty()
+            orderby request.Status, request.SubmittedAt descending
+            select new StudentVerificationReview(
+                request.Id,
+                request.UserId,
+                user.Email,
+                verificationProfile == null ? null : verificationProfile.FullName,
+                verificationProfile == null ? null : verificationProfile.Faculty,
+                verificationProfile == null ? null : verificationProfile.Course,
+                request.Status,
+                request.SubmittedAt,
+                request.AdminComment,
+                request.ReviewedAt))
+            .ToListAsync();
+        foreach (var request in _studentVerificationReviews)
+        {
+            _studentVerificationComments.TryAdd(request.Id, "");
+            if (request.Status == StudentVerificationStatus.Pending)
+                _studentVerificationForms.TryAdd(request.Id, new StudentVerificationForm());
+            else
+                _studentVerificationForms.Remove(request.Id);
+        }
+        _complaintEvidence = await Db.UserComplaintEvidence
+            .Where(item => _complaints.Select(complaint => complaint.Id).Contains(item.ComplaintId))
+            .Select(item => new { item.ComplaintId, Evidence = new ComplaintEvidenceInfo(item.Id, item.FileName, item.ContentType) })
+            .GroupBy(item => item.ComplaintId)
+            .ToDictionaryAsync(group => group.Key, group => group.Select(item => item.Evidence).ToList());
+        _approvedCounts = await Db.UserComplaints.Where(c => c.Status == ComplaintStatus.Approved).GroupBy(c => c.TargetUserId).Select(g => new { Target = g.Key, Count = g.Select(c => c.ReporterUserId).Distinct().Count() }).ToDictionaryAsync(x => x.Target, x => x.Count);
+        var ids = _complaints.SelectMany(c => new[] { c.TargetUserId, c.ReporterUserId })
+            .Concat(_banAppeals.Select(appeal => appeal.UserId))
+            .Distinct()
+            .ToList();
+        var users = await Db.Users.Where(u => ids.Contains(u.Id)).ToListAsync();
+        var profiles = await Db.UserProfiles.Where(p => ids.Contains(p.UserId)).ToListAsync();
+        _userEmails = users.ToDictionary(u => u.Id, u => u.Email);
+        _profileNames = profiles.ToDictionary(p => p.UserId, p => p.FullName);
+        _bannedUsers = await Db.Users.Include(u => u.Profile).Where(u => u.IsBanned).OrderByDescending(u => u.BannedAt).ToListAsync();
+        _adminTeams = await Db.Teams.Include(t => t.Members).OrderBy(t => t.Name).ToListAsync();
+    }
+
+    private async Task SetTeamOpenAsync(int teamId, bool isOpen)
+    {
+        var team = await Db.Teams.FirstOrDefaultAsync(t => t.Id == teamId);
+        if (team is null) return;
+        team.IsOpen = isOpen;
+        await Db.SaveChangesAsync();
+        _statusMessage = isOpen ? $"Набор в команду «{team.Name}» открыт." : $"Набор в команду «{team.Name}» закрыт.";
+        await LoadDashboardAsync();
+        if (_selectedAdminTeam?.Id == teamId)
+            _selectedAdminTeam = await Db.Teams.Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == teamId);
+    }
+
+    private async Task DeleteTeamAsync(int teamId)
+    {
+        var team = await Db.Teams.Include(t => t.Members).Include(t => t.JoinRequests).FirstOrDefaultAsync(t => t.Id == teamId);
+        if (team is null) return;
+        var confirmed = await JS.InvokeAsync<bool>("confirm", $"Удалить команду «{team.Name}»? Это действие нельзя отменить.");
+        if (!confirmed) return;
+        Db.Teams.Remove(team);
+        await Db.SaveChangesAsync();
+        _statusMessage = $"Команда «{team.Name}» удалена.";
+        _selectedAdminTeam = null;
+        await LoadDashboardAsync();
+    }
+
+    private void OpenUsersModal()
+    {
+        _showUsersModal = true;
+    }
+
+    private void CloseUsersModal()
+    {
+        _showUsersModal = false;
+    }
+
+    private async Task OpenTeamModal(Team team)
+    {
+        _selectedAdminTeam = await Db.Teams.Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == team.Id);
+        if (_selectedAdminTeam is null) return;
+
+        var memberIds = _selectedAdminTeam.Members.Select(member => member.UserId).Distinct().ToList();
+        _adminMemberProfiles = await Db.UserProfiles
+            .Where(profile => memberIds.Contains(profile.UserId))
+            .ToDictionaryAsync(profile => profile.UserId);
+    }
+
+    private void CloseTeamModal()
+    {
+        _selectedAdminTeam = null;
+    }
+
+    private async Task ScrollToTeams() =>
+        await JS.InvokeVoidAsync("eval", "document.getElementById('admin-teams')?.scrollIntoView({behavior:'smooth',block:'start'})");
+
+    private async Task ScrollToComplaints() =>
+        await JS.InvokeVoidAsync("eval", "document.getElementById('admin-complaints')?.scrollIntoView({behavior:'smooth',block:'start'})");
+
+    private async Task ScrollToAccess() =>
+        await JS.InvokeVoidAsync("eval", "document.getElementById('admin-access')?.scrollIntoView({behavior:'smooth',block:'start'})");
+
+    private async Task ReviewStudentVerificationAsync(int requestId, bool approve)
+    {
+        var comment = _studentVerificationComments.GetValueOrDefault(requestId, "").Trim();
+        if (!approve && string.IsNullOrWhiteSpace(comment))
+        {
+            _statusMessage = "Укажи причину отклонения заявки.";
+            return;
+        }
+        if (!approve && comment.Length > StudentVerificationService.MaxAdminCommentLength)
+        {
+            _statusMessage = $"Комментарий не должен превышать {StudentVerificationService.MaxAdminCommentLength} символов.";
+            return;
+        }
+
+        var state = AuthStateTask is null ? null : await AuthStateTask;
+        var reviewer = state is null ? null : await UserManager.GetUserAsync(state.User);
+        if (reviewer is null)
+        {
+            _statusMessage = "Не удалось определить учётную запись администратора.";
+            return;
+        }
+
+        StudentVerificationReviewResult result;
+        try
+        {
+            var studentData = _studentVerificationForms.GetValueOrDefault(requestId);
+            result = await VerificationService.ReviewAsync(
+                requestId,
+                reviewer.Id,
+                approve,
+                comment,
+                approve && studentData is not null
+                    ? new StudentVerificationStudentData(studentData.FullName, studentData.Faculty, studentData.Course)
+                    : null);
+        }
+        catch (DbUpdateException exception)
+        {
+            Logger.LogError(exception, "Failed to review student verification request {RequestId}", requestId);
+            _statusMessage = "Не удалось сохранить решение. Попробуй ещё раз.";
+            return;
+        }
+
+        _statusMessage = result switch
+        {
+            StudentVerificationReviewResult.Reviewed => approve
+                ? "Студенческий статус подтверждён."
+                : "Заявка отклонена. Пользователь увидит комментарий.",
+            StudentVerificationReviewResult.CommentRequired => "Укажи причину отклонения не длиннее 1000 символов.",
+            StudentVerificationReviewResult.CommentTooLong => "Комментарий не должен превышать 1000 символов.",
+            StudentVerificationReviewResult.StudentDataRequired => "Для принятия заполни ФИО, подразделение и курс по студенческому билету.",
+            StudentVerificationReviewResult.StudentDataInvalid => "Проверь ФИО, подразделение и курс студента.",
+            _ => "Заявка уже обработана или не найдена."
+        };
+        await LoadDashboardAsync();
+    }
+
+    private async Task ReviewComplaintAsync(int id, bool approve)
+    {
+        var complaint = await Db.UserComplaints.FirstOrDefaultAsync(c => c.Id == id && c.Status == ComplaintStatus.Pending);
+        if (complaint is null) return;
+        complaint.Status = approve ? ComplaintStatus.Approved : ComplaintStatus.Rejected;
+        complaint.ReviewedAt = DateTime.UtcNow;
+        var adminEmail = _adminEmail;
+        complaint.ReviewedByUserId = await Db.Users.Where(u => u.Email == adminEmail).Select(u => u.Id).FirstOrDefaultAsync();
+        await Db.SaveChangesAsync();
+
+        if (approve)
+        {
+            var approvedDistinctReporters = await Db.UserComplaints.Where(c => c.TargetUserId == complaint.TargetUserId && c.Status == ComplaintStatus.Approved).Select(c => c.ReporterUserId).Distinct().CountAsync();
+            if (approvedDistinctReporters >= 5)
+                await SetBanStateAsync(complaint.TargetUserId, true, "Автоматическая блокировка: 5 одобренных жалоб от разных пользователей.");
+            else _statusMessage = $"Жалоба одобрена. Всего одобренных жалоб от разных пользователей: {approvedDistinctReporters}/5.";
+        }
+        else _statusMessage = "Жалоба отклонена и не учитывается в пороге автоблокировки.";
+        await LoadDashboardAsync();
+    }
+
+    private async Task ReviewBanAppealAsync(int id, bool approve)
+    {
+        var appeal = await Db.BanAppeals.FirstOrDefaultAsync(item =>
+            item.Id == id && item.Status == BanAppealStatus.Pending);
+        if (appeal is null)
+        {
+            _statusMessage = "Апелляция уже обработана или не найдена.";
+            return;
+        }
+
+        var user = await Db.Users.FirstOrDefaultAsync(item => item.Id == appeal.UserId);
+        if (user is null)
+        {
+            _statusMessage = "Учётная запись, к которой относится апелляция, не найдена.";
+            return;
+        }
+
+        var adminId = await Db.Users.Where(item => item.Email == _adminEmail).Select(item => item.Id).FirstOrDefaultAsync();
+        appeal.Status = approve ? BanAppealStatus.Approved : BanAppealStatus.Rejected;
+        appeal.ReviewedAt = DateTime.UtcNow;
+        appeal.ReviewedByUserId = adminId;
+        if (approve)
+        {
+            user.IsBanned = false;
+            user.BanReason = null;
+            user.BannedAt = null;
+            user.BannedByUserId = null;
+        }
+
+        await Db.SaveChangesAsync();
+        _statusMessage = approve
+            ? $"Апелляция одобрена. Учётная запись {user.Email} разблокирована."
+            : $"Апелляция {user.Email} отклонена; блокировка сохранена.";
+        await LoadDashboardAsync();
+    }
+
+    private async Task FindUserAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_lookupEmail)) { _statusMessage = "Введи адрес электронной почты учётной записи."; return; }
+        _foundUser = await Db.Users.Include(u => u.Profile).FirstOrDefaultAsync(u => u.Email == _lookupEmail.Trim());
+        _statusMessage = _foundUser is null ? "Пользователь с таким адресом электронной почты не найден." : "Учётная запись найдена.";
+    }
+
+    private async Task SetBanStateAsync(string userId, bool banned, string reason)
+    {
+        var user = await Db.Users.FirstOrDefaultAsync(u => u.Id == userId);
+        if (user is null) { _statusMessage = "Пользователь не найден."; return; }
+        var adminEmail = _adminEmail;
+        var adminId = await Db.Users.Where(u => u.Email == adminEmail).Select(u => u.Id).FirstOrDefaultAsync();
+        if (user.Id == adminId) { _statusMessage = "Нельзя заблокировать собственную учётную запись администратора."; return; }
+        user.IsBanned = banned;
+        user.BanReason = banned ? (string.IsNullOrWhiteSpace(reason) ? "Решение администратора." : reason.Trim()) : null;
+        user.BannedAt = banned ? DateTime.UtcNow : null;
+        user.BannedByUserId = banned ? adminId : null;
+        await Db.SaveChangesAsync();
+        _statusMessage = banned ? $"Учётная запись {user.Email} заблокирована. Сеанс завершится при следующем обращении к приложению." : $"Учётная запись {user.Email} разблокирована.";
+        _foundUser = await Db.Users.Include(u => u.Profile).FirstOrDefaultAsync(u => u.Id == userId);
+        await LoadDashboardAsync();
+    }
+
+    private string GetVenueValue(string title)
+    {
+        var venue = _venueOverrides.FirstOrDefault(v => v.EventTitle == title);
+        return venue is null ? "" : $"{venue.CampusId}|{venue.BuildingId}";
+    }
+
+    private async Task SaveVenueOverrideAsync(string title, string value)
+    {
+        var venue = await Db.EventVenueOverrides.FirstOrDefaultAsync(v => v.EventTitle == title);
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            if (venue is not null) Db.EventVenueOverrides.Remove(venue);
+        }
+        else
+        {
+            var pieces = value.Split('|', 2);
+            if (pieces.Length != 2) return;
+            if (venue is null) { venue = new EventVenueOverride { EventTitle = title }; Db.EventVenueOverrides.Add(venue); }
+            venue.CampusId = pieces[0];
+            venue.BuildingId = pieces[1];
+            venue.UpdatedAt = DateTime.UtcNow;
+            var email = _adminEmail;
+            venue.UpdatedByUserId = await Db.Users.Where(u => u.Email == email).Select(u => u.Id).FirstOrDefaultAsync();
+        }
+        await Db.SaveChangesAsync();
+        _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
+        _statusMessage = "Привязка мероприятия к карте сохранена.";
+    }
+
+    private static string ComplaintStatusLabel(ComplaintStatus status) => status switch { ComplaintStatus.Approved => "Одобрена", ComplaintStatus.Rejected => "Отклонена", _ => "На проверке" };
+    private static string ComplaintStatusClass(ComplaintStatus status) => status switch { ComplaintStatus.Approved => "status-success", ComplaintStatus.Rejected => "status-muted", _ => "status-pending" };
+    private static string BanAppealStatusLabel(BanAppealStatus status) => status switch { BanAppealStatus.Approved => "Одобрена", BanAppealStatus.Rejected => "Отклонена", _ => "На проверке" };
+    private static string BanAppealStatusClass(BanAppealStatus status) => status switch { BanAppealStatus.Approved => "status-success", BanAppealStatus.Rejected => "status-muted", _ => "status-pending" };
+    private static string StudentVerificationStatusLabel(StudentVerificationStatus status) => status switch { StudentVerificationStatus.Approved => "Подтверждён", StudentVerificationStatus.Rejected => "Отклонена", _ => "На проверке" };
+    private static string StudentVerificationStatusClass(StudentVerificationStatus status) => status switch { StudentVerificationStatus.Approved => "status-success", StudentVerificationStatus.Rejected => "status-danger", _ => "status-pending" };
+    private static string StudentCourseLabel(int course) => course switch
+    {
+        5 => "Магистратура",
+        6 => "Аспирантура",
+        _ => $"{course} курс"
+    };
+}

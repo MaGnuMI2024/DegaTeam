@@ -1,0 +1,1270 @@
+@page "/teams"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Integrations.University
+@using Dega.Team.WebApp.Services
+@using TeamEntity = Dega.Team.WebApp.Data.Entities.Team
+@inject ApplicationDbContext Db
+@inject IDstuNewsService NewsService
+@inject NavigationManager Nav
+@inject IPushNotificationService PushNotifications
+@rendermode InteractiveServer
+
+<div class="teams-page">
+    <div class="section-heading-row">
+        <div><span class="section-index">02 / СООБЩЕСТВО</span><h1>Команды</h1><p>Открывай проекты, смотри состав и находи людей, с которыми можно сделать больше.</p></div>
+        @if (HasCommunityAccess && !_isDemo)
+        {
+            <button class="button-dark" @onclick="ToggleCreate">Создать команду <span>↗</span></button>
+        }
+        else if (!_isDemo)
+        {
+            <a class="button-light" href="/student-verification">Подтвердить статус студента ↗</a>
+        }
+    </div>
+
+    @if (_isDemo)
+    {
+        <div class="inline-warning">Демо-режим: каталог команд и профили участников доступны только для просмотра. Чтобы создавать команды и отправлять заявки, войди через VK ID.</div>
+    }
+    else if (!HasCommunityAccess)
+    {
+        <div class="inline-warning">Просматривать команды можно без подтверждения. Чтобы создавать команды, вступать в них и искать участников, подтверди статус студента. <a href="/student-verification">Подтвердить статус ↗</a></div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(_statusMessage))
+    {
+        <div class="notice-line"><span>@_statusMessage</span><button @onclick='() => _statusMessage = string.Empty'>×</button></div>
+    }
+
+    <section class="team-search-mode" aria-label="Режим поиска">
+        <div>
+            <span class="section-index">ПЕРЕКЛЮЧАТЕЛЬ ПОИСКА</span>
+            <h2>@(_teamSearchMode == TeamSearchMode.TeamsLooking ? "Команды ищут ребят" : "Ребята ищут команду")</h2>
+            <p>@(_teamSearchMode == TeamSearchMode.TeamsLooking
+                ? "Смотри открытые команды и подавай заявку на участие."
+                : "Смотри участников, которые ищут команду для проектного соревнования.")</p>
+        </div>
+        <button type="button" class="team-search-switch" role="switch" aria-checked="@(_teamSearchMode == TeamSearchMode.StudentsLooking)" disabled="@(!HasCommunityAccess && !_isDemo)" @onclick="ToggleSearchModeAsync">
+            <img src="@(_teamSearchMode == TeamSearchMode.TeamsLooking ? "/images/teams/search-toggle-on.png" : "/images/teams/search-toggle-off.png")" alt="" />
+            <span>Сменить режим</span>
+        </button>
+    </section>
+
+    @if (_incomingInvitations.Count > 0)
+    {
+        <section class="editorial-panel request-panel team-invitations-panel">
+            <div class="panel-title-row"><div><span class="section-index">ПРИГЛАШЕНИЯ В КОМАНДУ</span><h2>Тебя приглашают</h2></div><span class="count-label">@_incomingInvitations.Count</span></div>
+            @foreach (var invitation in _incomingInvitations)
+            {
+                var teamIsAvailable = invitation.Team.IsOpen && invitation.Team.Members.Count < invitation.Team.MaxMembers;
+                var isRegisteredForEvent = _registeredEvents.Contains(invitation.Team.EventTitle);
+                <div class="request-row">
+                    <div>
+                        <strong>@invitation.Team.Name</strong>
+                        <small>@invitation.Team.OwnerName · @invitation.Team.EventTitle · @invitation.Team.Members.Count / @invitation.Team.MaxMembers участников</small>
+                        <p>@invitation.Message</p>
+                    </div>
+                    <div class="request-actions">
+                        @if (!teamIsAvailable)
+                        {
+                            <span class="team-member-label">Набор закрыт или мест нет</span>
+                        }
+                        else if (!isRegisteredForEvent)
+                        {
+                            <a class="button-light small" href="@($"/events?event={Uri.EscapeDataString(invitation.Team.EventTitle)}")">Сначала запишись на событие</a>
+                        }
+                        else if (HasCommunityAccess)
+                        {
+                            <button type="button" class="button-dark small" @onclick="() => RespondToInvitationAsync(invitation, true)">Принять</button>
+                        }
+                        else
+                        {
+                            <a class="button-light small" href="/student-verification">Подтвердить статус</a>
+                        }
+                        <button type="button" class="button-outline small" @onclick="() => RespondToInvitationAsync(invitation, false)">Отклонить</button>
+                    </div>
+                </div>
+            }
+        </section>
+    }
+
+    @if (_showCreate)
+    {
+        <section class="editorial-panel team-create-panel">
+            <div class="panel-title-row"><div><span class="section-index">НОВАЯ КОМАНДА</span><h2>Собери свою команду</h2></div><button class="modal-close-inline" @onclick="() => _showCreate = false">×</button></div>
+            <div class="team-form-grid">
+                <label>Мероприятие *
+                    <select class="editorial-select" @bind="_eventTitle" disabled="@(!RegisteredAvailableEvents.Any())">
+                        <option value="">Выбери мероприятие</option>
+                        @foreach (var ev in RegisteredAvailableEvents)
+                        {
+                            <option value="@ev.Title">@ev.Title</option>
+                        }
+                    </select>
+                </label>
+                <label>Название команды *<input class="editorial-input" @bind="_teamName" maxlength="120" placeholder="Например, Future Lab" /></label>
+                <label class="wide">Описание и задача<textarea class="editorial-textarea" @bind="_teamDescription" rows="3" maxlength="600" placeholder="Что вы создаёте и кого хотите найти?" /></label>
+                <label class="wide">Вакансии и требования<textarea class="editorial-textarea" @bind="_teamRoles" rows="2" placeholder="Например: специалист по оформлению, разработчик интерфейсов, опыт работы с Figma…" /></label>
+                <label class="wide">Ссылка на беседу команды (ВКонтакте или Telegram) *
+                    <input class="editorial-input" type="url" @bind="_teamChatUrl" maxlength="500" required placeholder="https://vk.me/... или https://t.me/..." />
+                    <small class="team-chat-required-note">Обязательное поле. Ссылку смогут увидеть только капитан и принятые участники команды</small>
+                </label>
+                <label>Количество участников:
+                    <input class="editorial-input" type="number" @bind="_maxMembers" min="1" step="1" required />
+                </label>
+                <div class="form-submit"><button class="button-dark" disabled="@(!RegisteredAvailableEvents.Any())" @onclick="CreateTeamAsync">Создать команду ↗</button></div>
+            </div>
+            @if (!RegisteredAvailableEvents.Any())
+            {
+                <div class="inline-warning">Нет доступных мероприятий, на которые ты записан(а). Сначала запишись на мероприятие в афише. <a href="/events">Открыть афишу ↗</a></div>
+            }
+        </section>
+    }
+
+    @if (_incomingRequests.Count > 0)
+    {
+        <section class="editorial-panel request-panel">
+            <div class="panel-title-row"><div><span class="section-index">ВХОДЯЩИЕ ЗАЯВКИ</span><h2>Кого принять в команду</h2></div><span class="count-label">@_incomingRequests.Count</span></div>
+            @foreach (var request in _incomingRequests)
+            {
+                <div class="request-row">
+                    <div><strong>@request.UserName</strong><small>@request.UserFaculty · команда «@request.Team.Name»</small><p>@request.Message</p></div>
+                    <div class="request-actions">
+                        @if (HasCommunityAccess)
+                        {
+                            <button class="button-dark small" @onclick="() => ProcessRequestAsync(request, true)">Принять</button>
+                        }
+                        else
+                        {
+                            <a class="button-light small" href="/student-verification">Подтвердить статус</a>
+                        }
+                        <button class="button-outline small" @onclick="() => ProcessRequestAsync(request, false)">Отклонить</button>
+                    </div>
+                </div>
+            }
+        </section>
+    }
+
+    @if (_teamSearchMode == TeamSearchMode.TeamsLooking)
+    {
+        <section class="teams-catalog-section">
+            <div class="catalog-toolbar"><div><span class="section-index">03 / КАТАЛОГ</span><h2>Найти команду</h2></div><div class="catalog-search"><input class="editorial-input" placeholder="Название, задача или мероприятие" @bind="_search" @bind:event="oninput" /><select class="editorial-select" @bind="_filterEvent"><option value="">Все мероприятия</option>@foreach (var title in _teams.Select(t => t.EventTitle).Distinct().OrderBy(x => x)){<option value="@title">@title</option>}</select></div></div>
+            @if (_loading)
+            {
+                <div class="loading-line">Загружаем команды…</div>
+            }
+            else if (!FilteredTeams.Any())
+            {
+                <div class="editorial-empty">Подходящих команд пока нет. Создай первую или измени поиск.</div>
+            }
+            else
+            {
+                <div class="teams-grid">
+                    @foreach (var team in FilteredTeams)
+                    {
+                        var isSelected = _selectedTeam?.Id == team.Id;
+                        var isOwner = team.OwnerId == _currentUserId;
+                        var isMember = team.Members.Any(m => m.UserId == _currentUserId);
+                        var isRegistered = _registeredEvents.Contains(team.EventTitle);
+                        var pending = _myRequests.TryGetValue(team.Id, out var requestStatus) && requestStatus == RequestStatus.Pending;
+                        <article class="team-card team-card-clickable @(isSelected ? "selected" : "")" @onclick="() => SelectTeam(team)">
+                            <div class="team-card-top"><span class="team-event-tag">@team.EventTitle</span><span class="team-open-tag @(team.IsOpen ? "open" : "closed")">@(team.IsOpen ? "Ищут участников" : "Набор закрыт")</span></div>
+                            <h3>@team.Name</h3>
+                            <p>@(string.IsNullOrWhiteSpace(team.Description) ? "Описание команды пока не добавлено." : team.Description)</p>
+                            <div class="team-card-meta"><span>Капитан: @team.OwnerName</span><span>@team.Members.Count / @team.MaxMembers</span></div>
+                            @if (!string.IsNullOrWhiteSpace(team.RequiredRolesJson))
+                            {
+                                <div class="team-vacancies"><b>Вакансии и требования</b><span>@team.RequiredRolesJson</span></div>
+                            }
+                            <div class="team-card-actions"><button class="text-arrow" @onclick="() => SelectTeam(team)" @onclick:stopPropagation="true">@(isSelected ? "Скрыть состав" : "Состав и описание") ↗</button>
+                                @if (isOwner || isMember)
+                                { <span class="team-member-label">@(isOwner ? "Твоя команда" : "Ты участник")</span> }
+                                else if (pending)
+                                { <span class="team-member-label">Заявка отправлена</span> }
+                                else if (!team.IsOpen || team.Members.Count >= team.MaxMembers)
+                                { <span class="team-member-label">Мест нет</span> }
+                                else if (!isRegistered)
+                                { <button class="button-light small" @onclick="() => ShowRegistrationHint(team)" @onclick:stopPropagation="true">Нужна запись на событие</button> }
+                                else if (_isDemo)
+                                { <span class="team-member-label">Демо · только просмотр</span> }
+                                else if (HasCommunityAccess)
+                                { <button class="button-dark small" @onclick="() => SendJoinRequestAsync(team)" @onclick:stopPropagation="true">Подать заявку ↗</button> }
+                                else
+                                { <a class="button-light small" href="/student-verification" @onclick:stopPropagation="true">Подтвердить статус</a> }
+                            </div>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+    }
+    else
+    {
+        <section class="team-seekers-section">
+            <div class="team-seekers-heading">
+                <div><span class="section-index">03 / РЕБЯТА ИЩУТ КОМАНДУ</span><h2>Анкеты студентов</h2><p>Здесь только записанные на мероприятие студенты, которые отдельно включили поиск команды для этого события.</p></div>
+                <input class="editorial-input" placeholder="Имя, факультет или навык" @bind="_search" @bind:event="oninput" aria-label="Поиск студентов" />
+            </div>
+            @if (EligibleInviteTeams.Any())
+            {
+                <div class="team-invite-toolbar">
+                    <label for="team-invite-select">Пригласить в команду</label>
+                    <select id="team-invite-select" class="editorial-select" value="@(_selectedInviteTeamId?.ToString() ?? "")" @onchange="SelectInviteTeamAsync">
+                        @foreach (var team in EligibleInviteTeams)
+                        {
+                            <option value="@team.Id">@team.Name · @team.EventTitle · @team.Members.Count / @team.MaxMembers</option>
+                        }
+                    </select>
+                </div>
+            }
+            else if (_teams.Any(team => team.OwnerId == _currentUserId))
+            {
+                <div class="inline-warning">В твоих командах сейчас закрыт набор или нет свободных мест. Открой набор в карточке команды, чтобы приглашать участников.</div>
+            }
+            else if (_isDemo)
+            {
+                <div class="inline-warning">В демо-режиме профили участников доступны только для просмотра.</div>
+            }
+            else
+            {
+                <div class="inline-warning">Чтобы приглашать ребят, сначала создай свою команду и открой набор.<button type="button" class="button-outline small" @onclick="ToggleCreate">Создать команду</button></div>
+            }
+
+            @if (!_teamSeekersLoaded)
+            {
+                <div class="loading-line">Подбираем студентов…</div>
+            }
+            else if (!FilteredTeamSeekers.Any())
+            {
+                <div class="editorial-empty">Для этого мероприятия пока нет анкет. Они появятся, когда записанные участники включат «Ищу команду для этого мероприятия» в карточке события.</div>
+            }
+            else
+            {
+                <div class="team-seekers-grid">
+                    @foreach (var seeker in FilteredTeamSeekers)
+                    {
+                        var profile = seeker.Profile;
+                        var invitation = _selectedInviteRequests.GetValueOrDefault(profile.UserId);
+                        var isMember = SelectedInviteTeam?.Members.Any(member => member.UserId == profile.UserId) == true;
+                        <article class="team-seeker-card">
+                            <img class="team-seeker-avatar" src="@(string.IsNullOrWhiteSpace(profile.AvatarUrl) ? "/images/avatars/default.svg" : profile.AvatarUrl)" alt="" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" />
+                            <div class="team-seeker-content">
+                                <span class="section-index">@(profile.Faculty) · @profile.Course курс</span>
+                                <h3>@profile.FullName</h3>
+                                <span class="team-seeker-event">@seeker.EventTitle</span>
+                                <p>@(string.IsNullOrWhiteSpace(profile.Bio) ? "Пока нет описания профиля." : profile.Bio)</p>
+                                <div class="team-seeker-skills">
+                                    @foreach (var skill in ProfileSkillCatalog.Parse(profile.SkillsJson).Take(4))
+                                    {
+                                        <span>@skill</span>
+                                    }
+                                </div>
+                                <div class="team-seeker-actions">
+                                    <a class="team-member-profile-action" href="@($"/profile/{profile.UserId}")">Открыть профиль ↗</a>
+                                    @if (isMember)
+                                    {
+                                        <span class="team-member-label">Уже в команде</span>
+                                    }
+                                    else if (invitation?.IsInvitation == true && invitation.Status == RequestStatus.Pending)
+                                    {
+                                        <span class="team-member-label">Приглашение отправлено</span>
+                                    }
+                                    else if (invitation?.IsInvitation == true && invitation.Status == RequestStatus.Rejected)
+                                    {
+                                        <span class="team-member-label">Приглашение отклонено</span>
+                                    }
+                                    else if (invitation is { IsInvitation: false, Status: RequestStatus.Pending })
+                                    {
+                                        <span class="team-member-label">Уже подал заявку</span>
+                                    }
+                                    else if (SelectedInviteTeam is null)
+                                    {
+                                        <span class="team-member-label">Выбери команду для приглашения</span>
+                                    }
+                                    else if (_isDemo)
+                                    {
+                                        <span class="team-member-label">Демо · только просмотр</span>
+                                    }
+                                    else if (HasCommunityAccess)
+                                    {
+                                        <button type="button" class="button-dark small" @onclick="() => InviteToTeamAsync(profile)">Пригласить ↗</button>
+                                    }
+                                    else
+                                    {
+                                        <a class="button-light small" href="/student-verification">Подтвердить статус</a>
+                                    }
+                                </div>
+                            </div>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+    }
+
+    @if (_selectedTeam is not null)
+    {
+        <div class="editorial-modal-backdrop" @onclick="() => _selectedTeam = null">
+            <section class="editorial-modal team-detail-modal" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
+                <button class="modal-close" @onclick="() => _selectedTeam = null">×</button>
+                <span class="section-index">КОМАНДА / @(_selectedTeam.IsOpen ? "НАБОР ОТКРЫТ" : "НАБОР ЗАКРЫТ")</span>
+                <h2>@_selectedTeam.Name</h2>
+                @if (!string.IsNullOrWhiteSpace(_teamActionStatus))
+                {
+                    <div class="notice-line team-action-notice" role="status"><span>@_teamActionStatus</span><button type="button" aria-label="Закрыть уведомление" @onclick="() => _teamActionStatus = string.Empty">×</button></div>
+                }
+                <p class="team-detail-desc">@_selectedTeam.Description</p>
+                <div class="team-detail-event"><span>МЕРОПРИЯТИЕ</span><strong>@_selectedTeam.EventTitle</strong></div>
+                <div class="team-detail-vacancies"><span>ВАКАНСИИ И ТРЕБОВАНИЯ</span><p>@(string.IsNullOrWhiteSpace(_selectedTeam.RequiredRolesJson) ? "Требования не указаны." : _selectedTeam.RequiredRolesJson)</p></div>
+                @if (VisibleTeamChatUrl is { } chatUrl)
+                {
+                    var isTelegram = SocialLinks.IsTelegramLink(chatUrl);
+                    <div class="team-chat-details">
+                        <span>БЕСЕДА УЧАСТНИКОВ</span>
+                        <a href="@chatUrl" target="_blank" rel="noopener noreferrer">
+                            <img src="@(isTelegram ? "/images/social/telegram.png" : "/images/social/vk.png")" alt="" />
+                            <span>Открыть беседу в @(isTelegram ? "Telegram" : "ВКонтакте") ↗</span>
+                        </a>
+                    </div>
+                }
+                <div class="team-members-heading">
+                    <h3>Состав команды</h3>
+                    <div class="team-members-toggle">
+                        <button type="button" class="team-members-toggle-label" @onclick="ToggleTeamMembers">
+                            @(_teamMembersExpanded ? "Свернуть список" : "Развернуть список")
+                        </button>
+                        <span>@_selectedTeam.Members.Count / @_selectedTeam.MaxMembers</span>
+                    </div>
+                </div>
+                @if (_teamMembersExpanded)
+                {
+                    <div class="team-members-list">
+                        @foreach (var member in _selectedTeam.Members)
+                        {
+                            var profile = _memberProfiles.GetValueOrDefault(member.UserId);
+                            <div class="team-member-row">
+                                <a class="team-member-info" href="@($"/profile/{member.UserId}")">
+                                    <img src="@(profile?.AvatarUrl ?? "/images/avatars/default.svg")" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="" />
+                                    <span><strong>@(profile?.FullName ?? "Участник")</strong><small>@(profile?.Faculty ?? "ДГТУ") · @member.Role</small></span>
+                                </a>
+                                <div class="team-member-actions">
+                                    @if (IsSelectedTeamOwner && member.UserId != _selectedTeam.OwnerId)
+                                    {
+                                        <button type="button" class="button-danger small team-remove-member-button" aria-label="Удалить участника" title="Удалить участника" @onclick="() => RequestRemoveMember(member)">
+                                            <img src="/images/free-icon-delete-14360493.png" alt="" aria-hidden="true" />
+                                        </button>
+                                    }
+                                    <a class="team-member-profile-action" href="@($"/profile/{member.UserId}")">Перейти в профиль</a>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+                @if (IsSelectedTeamOwner && HasCommunityAccess)
+                {
+                    <div class="team-owner-controls">
+                        <button type="button" class="button-outline small" @onclick="StartEditingTeam">Редактировать команду</button>
+                        <label class="toggle-line"><input type="checkbox" checked="@_selectedTeam.IsOpen" @onchange="ToggleTeamOpenAsync" /> Открыть набор участников</label>
+                        <div class="team-delete-action">
+                            <button type="button" class="button-danger" @onclick="RequestDeleteTeam">Удалить всю команду</button>
+                        </div>
+                    </div>
+                }
+                else if (IsSelectedTeamOwner)
+                {
+                    <div class="inline-warning">Подтверди статус студента, чтобы управлять командой.</div>
+                }
+                else if (!_selectedTeam.Members.Any(m => m.UserId == _currentUserId))
+                {
+                    @if (!_registeredEvents.Contains(_selectedTeam.EventTitle))
+                    { <div class="inline-warning">Чтобы вступить, сначала запишись на мероприятие «@_selectedTeam.EventTitle». <a href="@($"/events?event={Uri.EscapeDataString(_selectedTeam.EventTitle)}")">Открыть мероприятие в афише ↗</a></div> }
+                    else if (_selectedTeam.IsOpen && _selectedTeam.Members.Count < _selectedTeam.MaxMembers && _isDemo)
+                    { <div class="inline-warning">Демо-режим: доступен только просмотр.</div> }
+                    else if (_selectedTeam.IsOpen && _selectedTeam.Members.Count < _selectedTeam.MaxMembers && HasCommunityAccess)
+                    { <button class="button-dark full" @onclick="() => SendJoinRequestAsync(_selectedTeam)">Подать заявку в команду ↗</button> }
+                    else if (_selectedTeam.IsOpen && _selectedTeam.Members.Count < _selectedTeam.MaxMembers)
+                    { <a class="button-light full" href="/student-verification">Подтвердить статус, чтобы подать заявку ↗</a> }
+                }
+            </section>
+        </div>
+    }
+
+    @if (_isEditingTeam && _selectedTeam is not null && IsSelectedTeamOwner)
+    {
+        <div class="team-edit-backdrop" @onclick="CancelEditingTeam">
+            <section class="editorial-modal team-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="team-edit-title" @onclick:stopPropagation="true">
+                <button type="button" class="modal-close" aria-label="Закрыть" disabled="@_isSavingTeam" @onclick="CancelEditingTeam">×</button>
+                <span class="section-index">РЕДАКТИРОВАНИЕ КОМАНДЫ</span>
+                <h2 id="team-edit-title">Изменить карточку</h2>
+                <div class="team-edit-fields">
+                    <label>Название команды *
+                        <input class="editorial-input" @bind="_editTeamName" maxlength="120" />
+                    </label>
+                    <label>Описание и задача
+                        <textarea class="editorial-textarea" @bind="_editTeamDescription" rows="3" maxlength="600"></textarea>
+                    </label>
+                    <label>Вакансии и требования
+                        <textarea class="editorial-textarea" @bind="_editTeamRoles" rows="3"></textarea>
+                    </label>
+                    <label>Количество участников:
+                        <input class="editorial-input" type="number" @bind="_editMaxMembers" min="@_selectedTeam.Members.Count" step="1" required />
+                    </label>
+                    <label>Ссылка на беседу команды
+                        <input class="editorial-input" type="url" @bind="_editTeamChatUrl" maxlength="500" placeholder="https://vk.me/... или https://t.me/..." />
+                        <small>Оставь поле пустым, чтобы убрать ссылку.</small>
+                    </label>
+                </div>
+                <small class="team-edit-note">Мероприятие команды менять нельзя: к нему привязаны записи, заявки и приглашения.</small>
+                @if (!string.IsNullOrWhiteSpace(_teamEditStatus))
+                {
+                    <small class="team-edit-status" role="status">@_teamEditStatus</small>
+                }
+                <div class="team-edit-actions">
+                    <button type="button" class="button-outline" disabled="@_isSavingTeam" @onclick="CancelEditingTeam">Отмена</button>
+                    <button type="button" class="button-dark" disabled="@_isSavingTeam" @onclick="SaveTeamAsync">@(_isSavingTeam ? "Сохраняем…" : "Сохранить")</button>
+                </div>
+            </section>
+        </div>
+    }
+
+    @if (_pendingTeamAction is not null)
+    {
+        var removingMember = _pendingTeamAction == TeamConfirmationAction.RemoveMember;
+        var memberName = _memberPendingRemoval is null
+            ? "участника"
+            : _memberProfiles.GetValueOrDefault(_memberPendingRemoval.UserId)?.FullName ?? "участника";
+        <div class="editorial-modal-backdrop team-confirm-backdrop" @onclick="CancelTeamAction">
+            <section class="editorial-modal team-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="team-confirm-title" @onclick:stopPropagation="true">
+                <span class="section-index">ПОДТВЕРЖДЕНИЕ ДЕЙСТВИЯ</span>
+                <h2 id="team-confirm-title">@(removingMember ? "Удалить участника?" : "Удалить команду?")</h2>
+                @if (removingMember)
+                {
+                    <p>Участник «@memberName» будет удалён из команды «@_selectedTeam?.Name» и больше не увидит её в своём списке. Его аккаунт и профиль останутся. Действие нельзя отменить.</p>
+                }
+                else
+                {
+                    <p>Команда «@_selectedTeam?.Name», её состав и заявки будут удалены. Команда исчезнет из списков всех участников, включая капитана. Аккаунты и профили не удаляются. Действие нельзя отменить.</p>
+                }
+                <div class="team-confirm-actions">
+                    <button type="button" class="button-outline" disabled="@_isConfirmingTeamAction" @onclick="CancelTeamAction">Отмена</button>
+                    <button type="button" class="button-danger" disabled="@_isConfirmingTeamAction" @onclick="ConfirmTeamActionAsync">@(removingMember ? "Удалить участника" : "Удалить команду")</button>
+                </div>
+            </section>
+        </div>
+    }
+</div>
+
+@code {
+    private enum TeamSearchMode
+    {
+        TeamsLooking,
+        StudentsLooking
+    }
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+    [SupplyParameterFromQuery(Name = "create")] public string? CreateFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "event")] public string? EventFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "invite")] public string? InviteCode { get; set; }
+
+    private List<TeamEntity> _teams = [];
+    private List<DstuNewsItem> _availableEvents = [];
+    private List<TeamJoinRequest> _incomingRequests = [];
+    private List<TeamJoinRequest> _incomingInvitations = [];
+    private Dictionary<string, UserProfile> _memberProfiles = [];
+    private List<TeamSeeker> _teamSeekers = [];
+    private Dictionary<string, TeamJoinRequest> _selectedInviteRequests = [];
+
+    private Dictionary<int, RequestStatus> _myRequests = [];
+    private HashSet<string> _registeredEvents = [];
+    private TeamEntity? _selectedTeam;
+    private TeamMember? _memberPendingRemoval;
+    private TeamConfirmationAction? _pendingTeamAction;
+    private string _currentUserId = "";
+    private string _currentUserName = "Студент ДГТУ";
+    private string _currentUserFaculty = "ДГТУ";
+    private bool _isVerifiedStudent;
+    private bool _isAdmin;
+    private bool _isDemo;
+    private string _search = "";
+    private string _filterEvent = "";
+    private string _eventTitle = "";
+    private string _teamName = "";
+    private string _teamDescription = "";
+    private string _teamRoles = "";
+    private string _teamChatUrl = "";
+    private int? _selectedInviteTeamId;
+    private int _maxMembers = 5;
+    private string _statusMessage = "";
+    private bool _showCreate;
+    private bool _loading = true;
+    private bool _isConfirmingTeamAction;
+    private string _teamActionStatus = "";
+    private bool _teamMembersExpanded = true;
+    private bool _teamSeekersLoaded;
+    private TeamSearchMode _teamSearchMode = TeamSearchMode.TeamsLooking;
+    private bool _isEditingTeam;
+    private bool _isSavingTeam;
+    private string _editTeamName = "";
+    private string _editTeamDescription = "";
+    private string _editTeamRoles = "";
+    private string _editTeamChatUrl = "";
+    private int _editMaxMembers;
+    private string _teamEditStatus = "";
+
+    private enum TeamConfirmationAction
+    {
+        RemoveMember,
+        DeleteTeam
+    }
+
+    private sealed record TeamSeeker(UserProfile Profile, string EventTitle);
+
+    private IEnumerable<TeamEntity> FilteredTeams => _teams.Where(team =>
+        (string.IsNullOrWhiteSpace(_filterEvent) || team.EventTitle == _filterEvent)
+        && (string.IsNullOrWhiteSpace(_search) || team.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || team.Description.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || team.EventTitle.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || team.RequiredRolesJson.Contains(_search, StringComparison.OrdinalIgnoreCase)));
+
+    private IEnumerable<TeamEntity> EligibleInviteTeams => _teams.Where(team =>
+        HasCommunityAccess &&
+        team.OwnerId == _currentUserId &&
+        team.IsOpen &&
+        team.Members.Count < team.MaxMembers);
+
+    private TeamEntity? SelectedInviteTeam =>
+        EligibleInviteTeams.FirstOrDefault(team => team.Id == _selectedInviteTeamId);
+    private bool HasCommunityAccess => _isVerifiedStudent || _isAdmin;
+
+    private IEnumerable<DstuNewsItem> RegisteredAvailableEvents =>
+        _availableEvents.Where(ev => _registeredEvents.Contains(ev.Title));
+
+    private IEnumerable<TeamSeeker> FilteredTeamSeekers
+    {
+        get
+        {
+            var search = _search.Trim();
+            var seekersForEvent = SelectedInviteTeam is { } selectedTeam
+                ? _teamSeekers.Where(seeker => seeker.EventTitle == selectedTeam.EventTitle)
+                : _teamSeekers;
+            if (string.IsNullOrEmpty(search))
+                return seekersForEvent;
+
+            return seekersForEvent.Where(seeker =>
+                seeker.EventTitle.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                seeker.Profile.FullName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                seeker.Profile.Faculty.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                seeker.Profile.Bio.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                seeker.Profile.SkillsJson.Contains(search, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private bool IsSelectedTeamOwner =>
+        _selectedTeam is not null &&
+        !string.IsNullOrWhiteSpace(_currentUserId) &&
+        _selectedTeam.OwnerId == _currentUserId;
+
+    private string? VisibleTeamChatUrl
+    {
+        get
+        {
+            if (_selectedTeam is null ||
+                string.IsNullOrWhiteSpace(_currentUserId) ||
+                (_selectedTeam.OwnerId != _currentUserId &&
+                 !_selectedTeam.Members.Any(member => member.UserId == _currentUserId)) ||
+                string.IsNullOrWhiteSpace(_selectedTeam.TeamChatUrl))
+            {
+                return null;
+            }
+
+            return SocialLinks.TryNormalizeTeamChat(_selectedTeam.TeamChatUrl, out var normalizedUrl)
+                ? normalizedUrl
+                : null;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthStateTask is not null)
+        {
+            var state = await AuthStateTask;
+            _isDemo = DemoMode.IsDemo(state.User);
+            _isAdmin = state.User.IsInRole("Admin");
+            var email = state.User.Identity?.Name;
+            if (!string.IsNullOrWhiteSpace(email))
+            {
+                var user = await Db.Users.Include(u => u.Profile).FirstOrDefaultAsync(u => u.Email == email);
+                if (user is not null)
+                {
+                    _currentUserId = user.Id;
+                    _currentUserName = user.Profile?.FullName ?? email;
+                    _currentUserFaculty = user.Profile?.Faculty ?? "ДГТУ";
+                    _isVerifiedStudent = user.Profile?.IsVerifiedStudent == true;
+                }
+            }
+        }
+
+        try { _availableEvents = await NewsService.GetUpcomingEventsAsync(); }
+        catch { _availableEvents = []; _statusMessage = "Не удалось загрузить список мероприятий. Для создания команды проверь подключение к интернету."; }
+        if (!string.IsNullOrWhiteSpace(EventFromQuery)) _eventTitle = EventFromQuery;
+        _showCreate = CreateFromQuery == "1" && HasCommunityAccess;
+        if (!string.IsNullOrWhiteSpace(InviteCode))
+        {
+            var invited = await Db.Teams.Include(t => t.Members).FirstOrDefaultAsync(t => t.InviteCode == InviteCode);
+            if (invited is not null) _selectedTeam = invited;
+        }
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _registeredEvents = (await Db.EventRegistrations.Where(r => r.UserId == _currentUserId).Select(r => r.EventTitle).ToListAsync()).ToHashSet(StringComparer.Ordinal);
+        if (!RegisteredAvailableEvents.Any(ev => ev.Title == _eventTitle))
+            _eventTitle = RegisteredAvailableEvents.FirstOrDefault()?.Title ?? "";
+        _teams = await Db.Teams.Include(t => t.Members).Include(t => t.JoinRequests).OrderByDescending(t => t.IsOpen).ThenBy(t => t.Name).ToListAsync();
+        _incomingRequests = await Db.TeamJoinRequests.Include(r => r.Team)
+            .Where(r => !r.IsInvitation && r.Team.OwnerId == _currentUserId && r.Status == RequestStatus.Pending)
+            .OrderByDescending(r => r.CreatedAt)
+            .ToListAsync();
+        _incomingInvitations = await Db.TeamJoinRequests.Include(r => r.Team).ThenInclude(team => team.Members)
+            .Where(r => r.IsInvitation && r.UserId == _currentUserId && r.Status == RequestStatus.Pending)
+            .OrderByDescending(r => r.CreatedAt)
+            .ToListAsync();
+        _myRequests = await Db.TeamJoinRequests
+            .Where(r => r.UserId == _currentUserId && !r.IsInvitation)
+            .ToDictionaryAsync(r => r.TeamId, r => r.Status);
+        var ids = _teams.SelectMany(t => t.Members.Select(m => m.UserId)).Distinct().ToList();
+        _memberProfiles = await Db.UserProfiles.Where(p => ids.Contains(p.UserId)).ToDictionaryAsync(p => p.UserId);
+        if (SelectedInviteTeam is null)
+            _selectedInviteTeamId = EligibleInviteTeams.Select(team => (int?)team.Id).FirstOrDefault();
+        if (_teamSeekersLoaded)
+            await LoadSelectedTeamInviteRequestsAsync();
+        _loading = false;
+    }
+
+    private async Task ToggleSearchModeAsync()
+    {
+        if (!_isDemo && !await HasCurrentStudentAccessAsync())
+        {
+            _statusMessage = "Подтверди статус студента, чтобы искать участников и отправлять приглашения.";
+            return;
+        }
+        _teamSearchMode = _teamSearchMode == TeamSearchMode.TeamsLooking
+            ? TeamSearchMode.StudentsLooking
+            : TeamSearchMode.TeamsLooking;
+        _search = "";
+        if (_teamSearchMode == TeamSearchMode.StudentsLooking && !_teamSeekersLoaded)
+            await LoadTeamSeekersAsync();
+    }
+
+    private async Task LoadTeamSeekersAsync()
+    {
+        if (!_isDemo && !await HasCurrentStudentAccessAsync())
+        {
+            _teamSeekers = [];
+            _teamSeekersLoaded = true;
+            return;
+        }
+        var seekers = await (
+            from registration in Db.EventRegistrations.AsNoTracking()
+            join profile in Db.UserProfiles.AsNoTracking() on registration.UserId equals profile.UserId
+            where registration.IsSeekingTeam &&
+                  registration.UserId != _currentUserId &&
+                  profile.IsVerifiedStudent &&
+                  !profile.User.IsBanned
+            orderby registration.EventTitle, profile.FullName
+            select new { Profile = profile, registration.EventTitle })
+            .Take(200)
+            .ToListAsync();
+        _teamSeekers = seekers
+            .Select(seeker => new TeamSeeker(seeker.Profile, seeker.EventTitle))
+            .ToList();
+        _teamSeekersLoaded = true;
+        await LoadSelectedTeamInviteRequestsAsync();
+    }
+
+    private async Task SelectInviteTeamAsync(ChangeEventArgs args)
+    {
+        if (args.Value is not string value ||
+            !int.TryParse(value, out var teamId) ||
+            !EligibleInviteTeams.Any(team => team.Id == teamId))
+        {
+            _statusMessage = "Не удалось выбрать команду для приглашения.";
+            return;
+        }
+
+        _selectedInviteTeamId = teamId;
+        await LoadSelectedTeamInviteRequestsAsync();
+    }
+
+    private async Task LoadSelectedTeamInviteRequestsAsync()
+    {
+        var teamId = SelectedInviteTeam?.Id;
+        var seekerIds = _teamSeekers.Select(seeker => seeker.Profile.UserId).Distinct().ToList();
+        _selectedInviteRequests = teamId is null || seekerIds.Count == 0
+            ? []
+            : await Db.TeamJoinRequests
+                .Where(request => request.TeamId == teamId && seekerIds.Contains(request.UserId))
+                .ToDictionaryAsync(request => request.UserId);
+    }
+
+    private void ToggleCreate()
+    {
+        if (!HasCommunityAccess)
+        {
+            _statusMessage = "Подтверди статус студента, чтобы создавать команды.";
+            return;
+        }
+        _showCreate = !_showCreate;
+        if (_showCreate && !RegisteredAvailableEvents.Any(ev => ev.Title == _eventTitle))
+            _eventTitle = RegisteredAvailableEvents.FirstOrDefault()?.Title ?? "";
+    }
+
+    private async Task CreateTeamAsync()
+    {
+        if (!await HasCurrentStudentAccessAsync())
+        { _statusMessage = "Подтверди статус студента, чтобы создавать команды."; return; }
+        if (string.IsNullOrWhiteSpace(_currentUserId))
+        { _statusMessage = "Не удалось определить пользователя. Перезайди в аккаунт и попробуй снова."; return; }
+        if (string.IsNullOrWhiteSpace(_eventTitle) || string.IsNullOrWhiteSpace(_teamName))
+        { _statusMessage = "Укажи название команды и выбери мероприятие, на которое ты записан(а)."; return; }
+        var isRegisteredForEvent = await Db.EventRegistrations.AnyAsync(registration =>
+            registration.UserId == _currentUserId && registration.EventTitle == _eventTitle);
+        if (!isRegisteredForEvent)
+        {
+            _registeredEvents.Remove(_eventTitle);
+            _eventTitle = RegisteredAvailableEvents.FirstOrDefault()?.Title ?? "";
+            _statusMessage = "Создать команду можно только для мероприятия, на которое ты записан(а).";
+            return;
+        }
+        if (_maxMembers < 1)
+        { _statusMessage = "Количество участников должно быть положительным целым числом."; return; }
+        if (string.IsNullOrWhiteSpace(_teamChatUrl))
+        { _statusMessage = "Добавь ссылку на беседу команды. Это обязательное поле."; return; }
+        if (!SocialLinks.TryNormalizeTeamChat(_teamChatUrl, out var teamChatUrl))
+        { _statusMessage = "Укажи корректную защищённую ссылку на беседу ВКонтакте или Telegram."; return; }
+        if (await Db.Teams.AnyAsync(t => t.EventTitle == _eventTitle))
+        { _statusMessage = "Для этого мероприятия команда уже создана. Открой её в каталоге."; return; }
+
+        var team = new TeamEntity
+        {
+            Name = _teamName.Trim(), Description = _teamDescription.Trim(),
+            RequiredRolesJson = _teamRoles.Trim(), TeamChatUrl = teamChatUrl, MaxMembers = _maxMembers,
+            EventTitle = _eventTitle, OwnerId = _currentUserId, OwnerName = _currentUserName, IsOpen = true
+        };
+        team.Members.Add(new TeamMember { UserId = _currentUserId, Role = "Капитан" });
+        Db.Teams.Add(team);
+        await Db.SaveChangesAsync();
+        await PushNotifications.SendAsync(
+            _currentUserId,
+            "Команда создана",
+            $"Команда «{team.Name}» создана для мероприятия «{team.EventTitle}».",
+            "/teams");
+        _teamName = _teamDescription = _teamRoles = _teamChatUrl = "";
+        _showCreate = false;
+        _statusMessage = "Команда создана. Теперь можно просматривать заявки и приглашать участников.";
+        await ReloadAsync();
+    }
+
+    private void SelectTeam(TeamEntity team)
+    {
+        _teamActionStatus = "";
+        _isEditingTeam = false;
+        _teamEditStatus = "";
+        _selectedTeam = _selectedTeam?.Id == team.Id ? null : team;
+        _teamMembersExpanded = true;
+    }
+
+    private void StartEditingTeam()
+    {
+        if (!HasCommunityAccess || !IsSelectedTeamOwner || _selectedTeam is null)
+            return;
+
+        _editTeamName = _selectedTeam.Name;
+        _editTeamDescription = _selectedTeam.Description;
+        _editTeamRoles = _selectedTeam.RequiredRolesJson;
+        _editTeamChatUrl = _selectedTeam.TeamChatUrl;
+        _editMaxMembers = _selectedTeam.MaxMembers;
+        _teamEditStatus = "";
+        _isEditingTeam = true;
+    }
+
+    private void CancelEditingTeam()
+    {
+        if (_isSavingTeam)
+            return;
+
+        _isEditingTeam = false;
+        _teamEditStatus = "";
+    }
+
+    private async Task SaveTeamAsync()
+    {
+        if (!await HasCurrentStudentAccessAsync() || !IsSelectedTeamOwner || _selectedTeam is null || _isSavingTeam)
+            return;
+
+        var teamId = _selectedTeam.Id;
+        var name = _editTeamName.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            _teamEditStatus = "Укажи название команды.";
+            return;
+        }
+
+        if (name.Length > 120 || _editTeamDescription.Length > 600 ||
+            _editMaxMembers < _selectedTeam.Members.Count)
+        {
+            _teamEditStatus = "Проверь поля: название — до 120 символов, описание — до 600, количество участников не может быть меньше текущего состава.";
+            return;
+        }
+
+        if (!SocialLinks.TryNormalizeTeamChat(_editTeamChatUrl, out var teamChatUrl))
+        {
+            _teamEditStatus = "Укажи защищённую ссылку на беседу ВКонтакте или Telegram либо оставь поле пустым.";
+            return;
+        }
+
+        _isSavingTeam = true;
+        _teamEditStatus = "";
+        try
+        {
+            var team = await Db.Teams
+                .Include(item => item.Members)
+                .FirstOrDefaultAsync(item => item.Id == teamId && item.OwnerId == _currentUserId);
+            if (team is null)
+            {
+                _teamEditStatus = "Не удалось подтвердить права капитана команды.";
+                _selectedTeam = null;
+                await ReloadAsync();
+                return;
+            }
+
+            if (_editMaxMembers < team.Members.Count)
+            {
+                _teamEditStatus = "Максимум участников не может быть меньше текущего состава команды.";
+                return;
+            }
+
+            team.Name = name;
+            team.Description = _editTeamDescription.Trim();
+            team.RequiredRolesJson = _editTeamRoles.Trim();
+            team.TeamChatUrl = teamChatUrl;
+            team.MaxMembers = _editMaxMembers;
+            await Db.SaveChangesAsync();
+            await ReloadAsync();
+            _selectedTeam = _teams.FirstOrDefault(item => item.Id == teamId);
+            _isEditingTeam = false;
+            _teamEditStatus = "";
+            _teamActionStatus = "Изменения команды сохранены.";
+        }
+        finally
+        {
+            _isSavingTeam = false;
+        }
+    }
+
+    private void ToggleTeamMembers() =>
+        _teamMembersExpanded = !_teamMembersExpanded;
+
+    private void RequestRemoveMember(TeamMember member)
+    {
+        if (!HasCommunityAccess || !IsSelectedTeamOwner || _selectedTeam is null || member.UserId == _selectedTeam.OwnerId)
+            return;
+
+        _memberPendingRemoval = member;
+        _pendingTeamAction = TeamConfirmationAction.RemoveMember;
+    }
+
+    private void RequestDeleteTeam()
+    {
+        if (!HasCommunityAccess || !IsSelectedTeamOwner || _selectedTeam is null)
+            return;
+
+        _memberPendingRemoval = null;
+        _pendingTeamAction = TeamConfirmationAction.DeleteTeam;
+    }
+
+    private void CancelTeamAction()
+    {
+        if (_isConfirmingTeamAction)
+            return;
+
+        _pendingTeamAction = null;
+        _memberPendingRemoval = null;
+    }
+
+    private async Task ConfirmTeamActionAsync()
+    {
+        if (!await HasCurrentStudentAccessAsync() ||
+            _pendingTeamAction is null || _selectedTeam is null || _isConfirmingTeamAction)
+        {
+            _teamActionStatus = "Подтверди статус студента, чтобы управлять командой.";
+            return;
+        }
+
+        _isConfirmingTeamAction = true;
+        try
+        {
+            if (_pendingTeamAction == TeamConfirmationAction.RemoveMember)
+                await RemoveSelectedMemberAsync();
+            else
+                await DeleteSelectedTeamAsync();
+        }
+        finally
+        {
+            _isConfirmingTeamAction = false;
+        }
+    }
+
+    private async Task RemoveSelectedMemberAsync()
+    {
+        if (!await HasCurrentStudentAccessAsync())
+            return;
+        var selectedTeam = _selectedTeam;
+        var requestedMember = _memberPendingRemoval;
+        if (selectedTeam is null || requestedMember is null)
+            return;
+
+        var team = await Db.Teams.FirstOrDefaultAsync(t => t.Id == selectedTeam.Id && t.OwnerId == _currentUserId);
+        if (team is null)
+        {
+            _teamActionStatus = "Не удалось подтвердить права капитана команды.";
+            _pendingTeamAction = null;
+            _memberPendingRemoval = null;
+            return;
+        }
+
+        var member = await Db.TeamMembers.FirstOrDefaultAsync(m =>
+            m.Id == requestedMember.Id &&
+            m.TeamId == team.Id &&
+            m.UserId != team.OwnerId);
+        if (member is null)
+        {
+            _teamActionStatus = "Участник уже не состоит в этой команде.";
+            _pendingTeamAction = null;
+            _memberPendingRemoval = null;
+            await ReloadAsync();
+            _selectedTeam = _teams.FirstOrDefault(t => t.Id == team.Id);
+            return;
+        }
+
+        var memberName = _memberProfiles.GetValueOrDefault(member.UserId)?.FullName ?? "Участник";
+        Db.TeamMembers.Remove(member);
+        await Db.SaveChangesAsync();
+        _pendingTeamAction = null;
+        _memberPendingRemoval = null;
+        await ReloadAsync();
+        _selectedTeam = _teams.FirstOrDefault(t => t.Id == team.Id);
+        _teamActionStatus = $"{memberName} удалён(а) из команды.";
+    }
+
+    private async Task DeleteSelectedTeamAsync()
+    {
+        if (!await HasCurrentStudentAccessAsync())
+            return;
+        var selectedTeam = _selectedTeam;
+        if (selectedTeam is null)
+            return;
+
+        var team = await Db.Teams
+            .Include(t => t.Members)
+            .Include(t => t.JoinRequests)
+            .FirstOrDefaultAsync(t => t.Id == selectedTeam.Id && t.OwnerId == _currentUserId);
+        if (team is null)
+        {
+            _statusMessage = "Не удалось подтвердить права капитана команды.";
+            _selectedTeam = null;
+            _pendingTeamAction = null;
+            await ReloadAsync();
+            return;
+        }
+
+        var teamName = team.Name;
+        Db.Teams.Remove(team);
+        await Db.SaveChangesAsync();
+        _selectedTeam = null;
+        _pendingTeamAction = null;
+        _memberPendingRemoval = null;
+        _statusMessage = $"Команда «{teamName}» удалена вместе с её составом и заявками.";
+        await ReloadAsync();
+    }
+
+    private void ShowRegistrationHint(TeamEntity team)
+    {
+        Nav.NavigateTo($"/events?event={Uri.EscapeDataString(team.EventTitle)}");
+    }
+
+    private async Task SendJoinRequestAsync(TeamEntity? team)
+    {
+        if (!await HasCurrentStudentAccessAsync())
+        { _statusMessage = "Подтверди статус студента, чтобы вступать в команды."; return; }
+        if (team is null) return;
+        if (!_registeredEvents.Contains(team.EventTitle))
+        { _statusMessage = "Сначала нужно записаться на связанное мероприятие."; return; }
+        var existing = await Db.Teams.Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == team.Id);
+        if (existing is null || !existing.IsOpen) { _statusMessage = "Набор в эту команду закрыт."; return; }
+        if (existing.OwnerId == _currentUserId || existing.Members.Any(m => m.UserId == _currentUserId))
+        { _statusMessage = "Ты уже состоишь в этой команде."; return; }
+        if (existing.Members.Count >= existing.MaxMembers) { _statusMessage = "В команде больше нет свободных мест."; return; }
+
+        var request = await Db.TeamJoinRequests.FirstOrDefaultAsync(r => r.TeamId == existing.Id && r.UserId == _currentUserId);
+        if (request?.Status == RequestStatus.Pending)
+        {
+            _statusMessage = request.IsInvitation
+                ? "Тебя уже пригласили в эту команду. Ответь на приглашение вверху страницы."
+                : "Заявка уже отправлена.";
+            return;
+        }
+        if (request is null)
+        {
+            request = new TeamJoinRequest { TeamId = existing.Id, UserId = _currentUserId, UserName = _currentUserName, UserFaculty = _currentUserFaculty, Message = "Хочу присоединиться к вашей команде." };
+            Db.TeamJoinRequests.Add(request);
+        }
+        else
+        {
+            request.IsInvitation = false;
+            request.Status = RequestStatus.Pending;
+            request.Message = "Повторная заявка на вступление в команду.";
+            request.CreatedAt = DateTime.UtcNow;
+        }
+        await Db.SaveChangesAsync();
+        await PushNotifications.SendAsync(existing.OwnerId, $"Новая заявка в «{existing.Name}»", $"{_currentUserName} хочет присоединиться к команде.", "/teams");
+        _statusMessage = "Заявка отправлена капитану команды.";
+        await ReloadAsync();
+    }
+
+    private async Task ProcessRequestAsync(TeamJoinRequest shown, bool accept)
+    {
+        if (accept && !await HasCurrentStudentAccessAsync())
+        { _statusMessage = "Подтверди статус студента, чтобы принимать участников в команду."; return; }
+        var request = await Db.TeamJoinRequests.Include(r => r.Team).ThenInclude(t => t.Members).FirstOrDefaultAsync(r => r.Id == shown.Id);
+        if (request is null || request.IsInvitation || request.Team.OwnerId != _currentUserId || request.Status != RequestStatus.Pending) return;
+        if (accept)
+        {
+            if (!await IsStudentVerifiedAsync(request.UserId))
+            { _statusMessage = "Этому пользователю нужно подтвердить статус студента."; return; }
+            if (request.Team.Members.Count >= request.Team.MaxMembers) { _statusMessage = "Команда уже заполнена."; return; }
+            if (!request.Team.Members.Any(m => m.UserId == request.UserId))
+                Db.TeamMembers.Add(new TeamMember { TeamId = request.TeamId, UserId = request.UserId, Role = "Участник" });
+            request.Status = RequestStatus.Accepted;
+        }
+        else request.Status = RequestStatus.Rejected;
+        await Db.SaveChangesAsync();
+        var target = request.UserId;
+        await PushNotifications.SendAsync(target, accept ? "Заявка принята" : "Заявка отклонена", accept ? $"Тебя приняли в команду «{request.Team.Name}»." : $"Заявка в «{request.Team.Name}» отклонена.", "/teams");
+        _statusMessage = accept ? $"{request.UserName} принят(а) в команду." : $"Заявка от {request.UserName} отклонена.";
+        await ReloadAsync();
+        if (_selectedTeam?.Id == request.TeamId) _selectedTeam = _teams.FirstOrDefault(t => t.Id == request.TeamId);
+    }
+
+    private async Task InviteToTeamAsync(UserProfile shownProfile)
+    {
+        if (!await HasCurrentStudentAccessAsync())
+        { _statusMessage = "Подтверди статус студента, чтобы приглашать участников."; return; }
+        var teamId = SelectedInviteTeam?.Id;
+        if (teamId is null || string.IsNullOrWhiteSpace(_currentUserId))
+        {
+            _statusMessage = "Сначала выбери свою открытую команду со свободными местами.";
+            return;
+        }
+
+        var team = await Db.Teams.Include(item => item.Members).FirstOrDefaultAsync(item =>
+            item.Id == teamId.Value && item.OwnerId == _currentUserId && item.IsOpen);
+        if (team is null)
+        {
+            _statusMessage = "Не удалось подтвердить, что ты капитан этой открытой команды.";
+            await ReloadAsync();
+            return;
+        }
+        if (team.Members.Count >= team.MaxMembers)
+        {
+            _statusMessage = "В команде больше нет свободных мест.";
+            await ReloadAsync();
+            return;
+        }
+        var isSeekingThisTeam = await Db.EventRegistrations.AnyAsync(registration =>
+            registration.UserId == shownProfile.UserId &&
+            registration.EventTitle == team.EventTitle &&
+            registration.IsSeekingTeam);
+        if (!isSeekingThisTeam)
+        {
+            _statusMessage = "Этот студент больше не ищет команду для данного мероприятия.";
+            await LoadTeamSeekersAsync();
+            return;
+        }
+
+        var profile = await Db.UserProfiles.Include(item => item.User).FirstOrDefaultAsync(item =>
+            item.UserId == shownProfile.UserId &&
+            item.UserId != _currentUserId &&
+            item.IsVerifiedStudent &&
+            !item.User.IsBanned);
+        if (profile is null)
+        {
+            _statusMessage = "Анкета этого студента больше не доступна.";
+            await LoadTeamSeekersAsync();
+            return;
+        }
+
+        if (team.Members.Any(member => member.UserId == profile.UserId))
+        {
+            _statusMessage = "Этот студент уже состоит в команде.";
+            await ReloadAsync();
+            return;
+        }
+
+        var invitation = await Db.TeamJoinRequests.FirstOrDefaultAsync(request =>
+            request.TeamId == team.Id && request.UserId == profile.UserId);
+        if (invitation?.Status == RequestStatus.Pending)
+        {
+            _statusMessage = invitation.IsInvitation
+                ? "Приглашение этому студенту уже отправлено."
+                : "Этот студент уже подал заявку в команду.";
+            return;
+        }
+        if (invitation is { IsInvitation: true, Status: RequestStatus.Rejected })
+        {
+            _statusMessage = "Этот студент уже отклонил приглашение.";
+            return;
+        }
+
+        if (invitation is null)
+        {
+            invitation = new TeamJoinRequest
+            {
+                TeamId = team.Id,
+                UserId = profile.UserId,
+                UserName = profile.FullName,
+                UserFaculty = profile.Faculty,
+                Message = $"{_currentUserName} приглашает тебя в команду «{team.Name}».",
+                IsInvitation = true
+            };
+            Db.TeamJoinRequests.Add(invitation);
+        }
+        else
+        {
+            invitation.UserName = profile.FullName;
+            invitation.UserFaculty = profile.Faculty;
+            invitation.Message = $"{_currentUserName} приглашает тебя в команду «{team.Name}».";
+            invitation.IsInvitation = true;
+            invitation.Status = RequestStatus.Pending;
+            invitation.CreatedAt = DateTime.UtcNow;
+        }
+
+        await Db.SaveChangesAsync();
+        await PushNotifications.SendAsync(
+            profile.UserId,
+            $"Приглашение в команду «{team.Name}»",
+            $"{_currentUserName} приглашает тебя в команду для события «{team.EventTitle}». Открой раздел «Команды», чтобы ответить.",
+            "/teams");
+        _statusMessage = $"Приглашение отправлено: {profile.FullName}.";
+        await ReloadAsync();
+    }
+
+    private async Task RespondToInvitationAsync(TeamJoinRequest shown, bool accept)
+    {
+        if (accept && !await HasCurrentStudentAccessAsync())
+        { _statusMessage = "Подтверди статус студента, чтобы вступить в команду."; return; }
+        var invitation = await Db.TeamJoinRequests
+            .Include(request => request.Team)
+            .ThenInclude(team => team.Members)
+            .FirstOrDefaultAsync(request =>
+                request.Id == shown.Id &&
+                request.UserId == _currentUserId &&
+                request.IsInvitation &&
+                request.Status == RequestStatus.Pending);
+        if (invitation is null)
+        {
+            _statusMessage = "Приглашение уже обработано или больше не доступно.";
+            await ReloadAsync();
+            return;
+        }
+
+        if (accept && !_registeredEvents.Contains(invitation.Team.EventTitle))
+        {
+            _statusMessage = $"Сначала запишись на событие «{invitation.Team.EventTitle}».";
+            Nav.NavigateTo($"/events?event={Uri.EscapeDataString(invitation.Team.EventTitle)}");
+            return;
+        }
+
+        if (accept && (!invitation.Team.IsOpen || invitation.Team.Members.Count >= invitation.Team.MaxMembers))
+        {
+            invitation.Status = RequestStatus.Rejected;
+            await Db.SaveChangesAsync();
+            await PushNotifications.SendAsync(
+                invitation.Team.OwnerId,
+                "Приглашение больше недоступно",
+                $"Приглашение в команду «{invitation.Team.Name}» закрыто: набор завершён или свободных мест больше нет.",
+                "/teams");
+            _statusMessage = "Принять приглашение нельзя: набор закрыт или мест больше нет.";
+            await ReloadAsync();
+            return;
+        }
+
+        if (accept)
+        {
+            if (!invitation.Team.Members.Any(member => member.UserId == _currentUserId))
+            {
+                Db.TeamMembers.Add(new TeamMember
+                {
+                    TeamId = invitation.TeamId,
+                    UserId = _currentUserId,
+                    Role = "Участник"
+                });
+            }
+            invitation.Status = RequestStatus.Accepted;
+        }
+        else
+        {
+            invitation.Status = RequestStatus.Rejected;
+        }
+
+        await Db.SaveChangesAsync();
+        await PushNotifications.SendAsync(
+            invitation.Team.OwnerId,
+            accept ? "Приглашение принято" : "Приглашение отклонено",
+            accept
+                ? $"{_currentUserName} принял(а) приглашение в команду «{invitation.Team.Name}»."
+                : $"{_currentUserName} отклонил(а) приглашение в команду «{invitation.Team.Name}».",
+            "/teams");
+        _statusMessage = accept
+            ? $"Ты присоединился(лась) к команде «{invitation.Team.Name}»."
+            : $"Приглашение в команду «{invitation.Team.Name}» отклонено.";
+        await ReloadAsync();
+    }
+
+    private async Task ToggleTeamOpenAsync(ChangeEventArgs args)
+    {
+        if (!await HasCurrentStudentAccessAsync() || _selectedTeam is null || _selectedTeam.OwnerId != _currentUserId) return;
+        var teamId = _selectedTeam.Id;
+        var teamName = _selectedTeam.Name;
+        var isOpen = args.Value is bool value && value;
+        _selectedTeam.IsOpen = isOpen;
+        await Db.SaveChangesAsync();
+        var memberIds = await Db.TeamMembers
+            .Where(member => member.TeamId == teamId && member.UserId != _currentUserId)
+            .Select(member => member.UserId)
+            .ToListAsync();
+        foreach (var memberId in memberIds)
+        {
+            await PushNotifications.SendAsync(
+                memberId,
+                isOpen ? "Набор в команду открыт" : "Набор в команду закрыт",
+                isOpen ? $"Команда «{teamName}» снова набирает участников." : $"Набор в команду «{teamName}» закрыт.",
+                "/teams");
+        }
+        _statusMessage = isOpen ? "Набор в команду открыт." : "Набор в команду закрыт.";
+        await ReloadAsync();
+        _selectedTeam = _teams.FirstOrDefault(t => t.Id == teamId);
+    }
+
+    private async Task<bool> HasCurrentStudentAccessAsync() =>
+        _isAdmin || (_isVerifiedStudent && await IsStudentVerifiedAsync(_currentUserId));
+
+    private Task<bool> IsStudentVerifiedAsync(string userId) =>
+        Db.UserProfiles.AnyAsync(profile => profile.UserId == userId && profile.IsVerifiedStudent);
+}

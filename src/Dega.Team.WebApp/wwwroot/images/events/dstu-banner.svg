@@ -1,0 +1,13 @@
+<svg xmlns="http://w3.org" viewBox="0 0 800 400">
+  <defs>
+    <linearGradient id="evBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="60%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="400" fill="url(#evBg)"/>
+  <circle cx="680" cy="80" r="180" fill="#60A5FA" fill-opacity="0.22"/>
+  <text x="50" y="210" fill="#F8FAFC" font-family="Inter, sans-serif" font-weight="800" font-size="48">DEGA.TEAM × ДГТУ</text>
+  <text x="50" y="260" fill="#CBD5E1" font-family="Inter, sans-serif" font-size="24">Ростов-на-Дону • пл. Гагарина, 1</text>
+</svg>

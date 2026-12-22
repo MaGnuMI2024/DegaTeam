@@ -1,0 +1,360 @@
+@page "/movements/manage"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using System.Security.Claims
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject IDbContextFactory<ApplicationDbContext> DbFactory
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject MovementWorkflowService Workflow
+@rendermode InteractiveServer
+
+<div class="movement-management-page">
+    <div class="section-heading-row">
+        <div><span class="section-index">ДВИЖЕНИЯ / ДЛЯ РУКОВОДИТЕЛЕЙ</span><h1>Управление организациями</h1><p>Предложи организацию, заполни её карточку и отвечай на заявки участников.</p></div>
+        <a class="button-light" href="/movements">К каталогу ↗</a>
+    </div>
+    @if (_isDemo)
+    {
+        <div class="editorial-empty"><h2>Управление недоступно в демо-режиме</h2><p>Карточки организаций и заявки доступны для просмотра в каталоге, но отправлять запросы и изменять данные можно после входа через VK ID.</p><a class="button-dark" href="/auth/login-vk">Войти через VK ID ↗</a></div>
+    }
+    else
+    {
+    @if (!string.IsNullOrWhiteSpace(_statusMessage))
+    {
+        <div class="notice-line"><span>@_statusMessage</span><button type="button" @onclick="() => _statusMessage = string.Empty">×</button></div>
+    }
+
+    <section class="editorial-panel movement-request-panel">
+        <div class="panel-title-row"><div><span class="section-index">НОВАЯ ОРГАНИЗАЦИЯ</span><h2>Запросить доступ руководителя</h2></div></div>
+        <p>Администратор проверит, что ты представляешь организацию. После подтверждения ты сможешь заполнить и отправить карточку на публикацию.</p>
+        @if (_pendingLeaderRequest is not null)
+        {
+            <div class="inline-warning">Запрос «@_pendingLeaderRequest.MovementName» ожидает проверки администратора.</div>
+        }
+        else
+        {
+            <div class="movement-form-grid">
+                <label>Название организации *
+                    <input class="editorial-input" @bind="_requestName" maxlength="120" placeholder="Например, Студенческий совет ДГТУ" />
+                </label>
+                <label>Тип организации *
+                    <input class="editorial-input" @bind="_requestType" maxlength="80" list="movement-type-options" placeholder="Выбери или введи свой тип" />
+                    <datalist id="movement-type-options">
+                        @foreach (var type in MovementTypeCatalog.Options)
+                        {
+                            <option value="@type"></option>
+                        }
+                    </datalist>
+                </label>
+                <label class="wide">Как подтвердить, что ты руководитель или представитель?
+                    <textarea class="editorial-textarea" @bind="_verificationInfo" maxlength="1000" rows="2" placeholder="Ссылка на страницу организации, должность или контакт для проверки"></textarea>
+                </label>
+                <div class="form-submit"><button class="button-dark" disabled="@_submitting" @onclick="SubmitLeaderRequestAsync">Отправить запрос ↗</button></div>
+            </div>
+        }
+        @if (_recentLeaderRequest is not null && _recentLeaderRequest.Status == RequestStatus.Rejected)
+        {
+            <p class="movement-review-feedback">Последний запрос отклонён. Можно отправить новый после исправления данных. @_recentLeaderRequest.AdminComment</p>
+        }
+    </section>
+
+    @if (_movements.Count > 0)
+    {
+        <section class="movement-managed-list">
+            <div class="panel-title-row"><div><span class="section-index">МОИ ОРГАНИЗАЦИИ</span><h2>Карточки и заявки</h2></div><span class="count-label">@_movements.Count</span></div>
+            @foreach (var movement in _movements)
+            {
+                var editor = _editors[movement.Id];
+                <article class="editorial-panel movement-editor-card">
+                    <div class="movement-editor-heading">
+                        <div><span class="section-index">@movement.Type</span><h3>@movement.Name</h3></div>
+                        <span class="movement-status movement-status-@movement.PublicationStatus.ToString().ToLowerInvariant()">@GetStatusLabel(movement.PublicationStatus)</span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(movement.AdminComment))
+                    {
+                        <div class="inline-warning">@movement.AdminComment</div>
+                    }
+                    <div class="movement-form-grid">
+                        <label>Название *
+                            <input class="editorial-input" @bind="editor.Name" maxlength="120" />
+                        </label>
+                        <label>Тип *
+                            <input class="editorial-input" @bind="editor.Type" maxlength="80" list="movement-type-options" />
+                        </label>
+                        <label class="wide">Коротко об организации *
+                            <input class="editorial-input" @bind="editor.Summary" maxlength="300" placeholder="Что делает организация и кому подойдёт" />
+                        </label>
+                        <label class="wide">Подробное описание *
+                            <textarea class="editorial-textarea" @bind="editor.Description" maxlength="4000" rows="5"></textarea>
+                        </label>
+                        <label>Изображение (HTTPS)
+                            <input class="editorial-input" type="url" @bind="editor.ImageUrl" maxlength="1500" placeholder="https://…" />
+                        </label>
+                        <label>Место встреч
+                            <input class="editorial-input" @bind="editor.MeetingInfo" maxlength="500" placeholder="Например, 8 корпус ДГТУ" />
+                        </label>
+                        <label>ВКонтакте
+                            <input class="editorial-input" type="url" @bind="editor.VkUrl" maxlength="500" placeholder="https://vk.com/…" />
+                        </label>
+                        <label>Telegram
+                            <input class="editorial-input" type="url" @bind="editor.TelegramUrl" maxlength="500" placeholder="https://t.me/…" />
+                        </label>
+                        <label class="wide">Сайт организации (HTTPS)
+                            <input class="editorial-input" type="url" @bind="editor.WebsiteUrl" maxlength="500" placeholder="https://…" />
+                        </label>
+                        <label class="movement-recruiting-toggle">
+                            <input type="checkbox" @bind="editor.IsRecruiting" />
+                            <span>Сейчас набираем участников</span>
+                        </label>
+                    </div>
+                    <div class="movement-editor-actions">
+                        <button type="button" class="button-light" disabled="@_submitting" @onclick="() => SaveMovementAsync(movement.Id, false)">Сохранить черновик</button>
+                        @if (movement.PublicationStatus != MovementPublicationStatus.Published)
+                        {
+                            <button type="button" class="button-dark" disabled="@_submitting" @onclick="() => SaveMovementAsync(movement.Id, true)">
+                                @(movement.PublicationStatus == MovementPublicationStatus.PendingReview ? "Сохранить и отправить снова" : "Отправить на модерацию ↗")
+                            </button>
+                        }
+                    </div>
+                    @if (movement.PublicationStatus == MovementPublicationStatus.Published)
+                    {
+                        <a class="text-arrow" href="@($"/movements/{movement.Id}")">Посмотреть карточку ↗</a>
+                    }
+                </article>
+            }
+        </section>
+    }
+
+    @if (_joinRequests.Count > 0)
+    {
+        <section class="editorial-panel movement-incoming-applications">
+            <div class="panel-title-row"><div><span class="section-index">ЗАЯВКИ УЧАСТНИКОВ</span><h2>Кого принять</h2></div><span class="count-label">@_joinRequests.Count</span></div>
+            @foreach (var request in _joinRequests)
+            {
+                <article class="request-row">
+                    <div>
+                        <strong>@request.ApplicantName</strong>
+                        <small>Организация «@request.MovementName» · @request.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy")</small>
+                        @if (!string.IsNullOrWhiteSpace(request.Message))
+                        {
+                            <p>@request.Message</p>
+                        }
+                        <a class="text-arrow" href="@($"/profile/{request.UserId}")">Открыть профиль ↗</a>
+                    </div>
+                    <div class="request-actions">
+                        <button type="button" class="button-dark small" disabled="@_submitting" @onclick="() => ReviewJoinRequestAsync(request.Id, true)">Принять</button>
+                        <button type="button" class="button-outline small" disabled="@_submitting" @onclick="() => ReviewJoinRequestAsync(request.Id, false)">Отклонить</button>
+                    </div>
+                </article>
+            }
+        </section>
+    }
+    }
+</div>
+
+@code {
+    private sealed class MovementEditor
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Type { get; set; } = string.Empty;
+        public string Summary { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public string ImageUrl { get; set; } = string.Empty;
+        public string VkUrl { get; set; } = string.Empty;
+        public string TelegramUrl { get; set; } = string.Empty;
+        public string WebsiteUrl { get; set; } = string.Empty;
+        public string MeetingInfo { get; set; } = string.Empty;
+        public bool IsRecruiting { get; set; }
+    }
+
+    private sealed record ApplicantRequest(
+        int Id,
+        int MovementId,
+        string MovementName,
+        string UserId,
+        string ApplicantName,
+        string Message,
+        DateTime CreatedAt);
+
+    private string _userId = string.Empty;
+    private string _statusMessage = string.Empty;
+    private string _requestName = string.Empty;
+    private string _requestType = MovementTypeCatalog.Options[1];
+    private string _verificationInfo = string.Empty;
+    private bool _submitting;
+    private bool _isDemo;
+    private MovementLeaderRequest? _pendingLeaderRequest;
+    private MovementLeaderRequest? _recentLeaderRequest;
+    private List<Movement> _movements = [];
+    private List<ApplicantRequest> _joinRequests = [];
+    private readonly Dictionary<int, MovementEditor> _editors = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        _isDemo = DemoMode.IsDemo(state.User);
+        if (_isDemo)
+            return;
+        _userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _pendingLeaderRequest = await db.MovementLeaderRequests
+            .AsNoTracking()
+            .Where(request => request.UserId == _userId && request.Status == RequestStatus.Pending)
+            .OrderByDescending(request => request.SubmittedAt)
+            .FirstOrDefaultAsync();
+        _recentLeaderRequest = await db.MovementLeaderRequests
+            .AsNoTracking()
+            .Where(request => request.UserId == _userId)
+            .OrderByDescending(request => request.SubmittedAt)
+            .FirstOrDefaultAsync();
+        _movements = await db.Movements
+            .AsNoTracking()
+            .Include(movement => movement.Leaders)
+            .Where(movement => movement.Leaders.Any(leader => leader.UserId == _userId))
+            .OrderBy(movement => movement.Name)
+            .ToListAsync();
+        _editors.Clear();
+        foreach (var movement in _movements)
+        {
+            _editors[movement.Id] = new MovementEditor
+            {
+                Name = movement.Name,
+                Type = movement.Type,
+                Summary = movement.Summary,
+                Description = movement.Description,
+                ImageUrl = movement.ImageUrl,
+                VkUrl = movement.VkUrl,
+                TelegramUrl = movement.TelegramUrl,
+                WebsiteUrl = movement.WebsiteUrl,
+                MeetingInfo = movement.MeetingInfo,
+                IsRecruiting = movement.IsRecruiting
+            };
+        }
+
+        var movementIds = _movements.Select(movement => movement.Id).ToList();
+        var requests = await db.MovementJoinRequests
+            .AsNoTracking()
+            .Include(request => request.Movement)
+            .Where(request => movementIds.Contains(request.MovementId) && request.Status == RequestStatus.Pending)
+            .OrderBy(request => request.CreatedAt)
+            .ToListAsync();
+        var applicantIds = requests.Select(request => request.UserId).Distinct().ToList();
+        var names = await db.UserProfiles
+            .Where(profile => applicantIds.Contains(profile.UserId))
+            .ToDictionaryAsync(profile => profile.UserId, profile => profile.FullName);
+        _joinRequests = requests.Select(request => new ApplicantRequest(
+            request.Id,
+            request.MovementId,
+            request.Movement.Name,
+            request.UserId,
+            names.GetValueOrDefault(request.UserId, "Участник"),
+            request.Message,
+            request.CreatedAt)).ToList();
+    }
+
+    private async Task SubmitLeaderRequestAsync()
+    {
+        if (_isDemo || _submitting)
+            return;
+        _submitting = true;
+        try
+        {
+            var result = await Workflow.SubmitLeaderRequestAsync(
+                _userId,
+                new MovementLeaderRequestInput(_requestName, _requestType, _verificationInfo));
+            _statusMessage = result switch
+            {
+                MovementWorkflowResult.Success => "Запрос отправлен администратору на проверку.",
+                MovementWorkflowResult.DuplicatePendingRequest => "Такой запрос уже ожидает проверки.",
+                MovementWorkflowResult.InvalidInput => "Проверь название, тип и длину полей.",
+                _ => "Не удалось отправить запрос."
+            };
+            if (result == MovementWorkflowResult.Success)
+                await ReloadAsync();
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+
+    private async Task SaveMovementAsync(int movementId, bool submitForReview)
+    {
+        if (_isDemo || _submitting)
+            return;
+        _submitting = true;
+        try
+        {
+            var editor = _editors[movementId];
+            var result = await Workflow.SaveMovementAsync(
+                movementId,
+                _userId,
+                new MovementEditorInput(
+                    editor.Name,
+                    editor.Type,
+                    editor.Summary,
+                    editor.Description,
+                    editor.ImageUrl,
+                    editor.VkUrl,
+                    editor.TelegramUrl,
+                    editor.WebsiteUrl,
+                    editor.MeetingInfo,
+                    editor.IsRecruiting),
+                submitForReview);
+            _statusMessage = result switch
+            {
+                MovementWorkflowResult.Success => submitForReview && _movements.First(item => item.Id == movementId).PublicationStatus != MovementPublicationStatus.Published
+                    ? "Карточка отправлена на модерацию."
+                    : "Изменения сохранены.",
+                MovementWorkflowResult.InvalidInput => "Заполни название, тип, краткое и подробное описание, а также хотя бы один контакт. Ссылки должны быть корректными.",
+                MovementWorkflowResult.NotAuthorized => "У тебя нет прав на управление этой организацией.",
+                MovementWorkflowResult.NotFound => "Организация не найдена.",
+                _ => "Не удалось сохранить карточку."
+            };
+            if (result == MovementWorkflowResult.Success)
+                await ReloadAsync();
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+
+    private async Task ReviewJoinRequestAsync(int requestId, bool approve)
+    {
+        if (_isDemo || _submitting)
+            return;
+        _submitting = true;
+        try
+        {
+            var result = await Workflow.ReviewJoinRequestAsync(requestId, _userId, approve);
+            _statusMessage = result switch
+            {
+                MovementWorkflowResult.Success => approve ? "Заявка принята." : "Заявка отклонена.",
+                MovementWorkflowResult.NotAuthorized => "Нет прав на обработку этой заявки.",
+                MovementWorkflowResult.AlreadyReviewed => "Заявка уже обработана.",
+                _ => "Не удалось обработать заявку."
+            };
+            if (result == MovementWorkflowResult.Success)
+                await ReloadAsync();
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+
+    private static string GetStatusLabel(MovementPublicationStatus status) => status switch
+    {
+        MovementPublicationStatus.Published => "Опубликована",
+        MovementPublicationStatus.PendingReview => "На модерации",
+        _ => "Черновик"
+    };
+}

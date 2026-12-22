@@ -1,0 +1,205 @@
+@using System.Security.Claims
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject IDbContextFactory<ApplicationDbContext> DbFactory
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject MovementWorkflowService Workflow
+
+<section class="admin-section movement-admin-section" id="admin-movements">
+    <div class="admin-section-head">
+        <div><span class="section-index">07 / ДВИЖЕНИЯ</span><h2>Организации и руководители</h2><p>Проверь запросы руководителей и карточки перед первой публикацией.</p></div>
+        <span class="count-label">@(_leaderRequests.Count + _publicationRequests.Count) ожидают</span>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(_statusMessage))
+    {
+        <div class="notice-line"><span>@_statusMessage</span><button type="button" @onclick="() => _statusMessage = string.Empty">×</button></div>
+    }
+
+    <h3 class="movement-admin-subheading">Запросы на управление</h3>
+    @if (_leaderRequests.Count == 0)
+    {
+        <div class="editorial-empty compact">Новых запросов на управление нет.</div>
+    }
+    else
+    {
+        @foreach (var request in _leaderRequests)
+        {
+            <article class="movement-review-card">
+                <div>
+                    <span class="section-index">@request.Type · @request.SubmittedAt.ToLocalTime().ToString("dd.MM.yyyy")</span>
+                    <h3>@request.Name</h3>
+                    <p>@(string.IsNullOrWhiteSpace(request.FullName) ? "Пользователь" : request.FullName) · @request.Email</p>
+                    @if (!string.IsNullOrWhiteSpace(request.VerificationInfo))
+                    {
+                        <p>@request.VerificationInfo</p>
+                    }
+                </div>
+                <label class="movement-review-comment">Комментарий при отказе
+                    <textarea class="editorial-textarea" @bind="_leaderComments[request.Id]" maxlength="1000" rows="2"></textarea>
+                </label>
+                <div class="admin-actions">
+                    <button type="button" class="button-dark small" @onclick="() => ReviewLeaderAsync(request.Id, true)">Подтвердить руководителя</button>
+                    <button type="button" class="button-outline small" @onclick="() => ReviewLeaderAsync(request.Id, false)">Отклонить</button>
+                </div>
+            </article>
+        }
+    }
+
+    <h3 class="movement-admin-subheading">Карточки на публикацию</h3>
+    @if (_publicationRequests.Count == 0)
+    {
+        <div class="editorial-empty compact">Карточек на проверке нет.</div>
+    }
+    else
+    {
+        @foreach (var movement in _publicationRequests)
+        {
+            <article class="movement-review-card">
+                <div>
+                    <span class="section-index">@movement.Type</span>
+                    <h3>@movement.Name</h3>
+                    <p>@movement.Summary</p>
+                    <p>@movement.Description</p>
+                    <small>@string.Join(", ", movement.LeaderNames)</small>
+                </div>
+                <label class="movement-review-comment">Комментарий при возврате на доработку
+                    <textarea class="editorial-textarea" @bind="_publicationComments[movement.Id]" maxlength="1000" rows="2"></textarea>
+                </label>
+                <div class="admin-actions">
+                    <button type="button" class="button-dark small" @onclick="() => ReviewPublicationAsync(movement.Id, true)">Опубликовать</button>
+                    <button type="button" class="button-outline small" @onclick="() => ReviewPublicationAsync(movement.Id, false)">Вернуть на доработку</button>
+                </div>
+            </article>
+        }
+    }
+</section>
+
+@code {
+    private sealed record LeaderRequestRow(
+        int Id,
+        string Name,
+        string Type,
+        string VerificationInfo,
+        string? FullName,
+        string? Email,
+        DateTime SubmittedAt);
+
+    private sealed record PublicationRequestRow(
+        int Id,
+        string Name,
+        string Type,
+        string Summary,
+        string Description,
+        IReadOnlyList<string> LeaderNames);
+
+    private List<LeaderRequestRow> _leaderRequests = [];
+    private List<PublicationRequestRow> _publicationRequests = [];
+    private readonly Dictionary<int, string> _leaderComments = [];
+    private readonly Dictionary<int, string> _publicationComments = [];
+    private string _reviewerUserId = string.Empty;
+    private string _statusMessage = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        _reviewerUserId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var pending = await db.MovementLeaderRequests
+            .AsNoTracking()
+            .Where(request => request.Status == RequestStatus.Pending)
+            .OrderBy(request => request.SubmittedAt)
+            .ToListAsync();
+        var userIds = pending.Select(request => request.UserId).Distinct().ToList();
+        var users = await db.Users
+            .Where(user => userIds.Contains(user.Id))
+            .ToDictionaryAsync(user => user.Id);
+        var profiles = await db.UserProfiles
+            .Where(profile => userIds.Contains(profile.UserId))
+            .ToDictionaryAsync(profile => profile.UserId);
+        _leaderRequests = pending.Select(request => new LeaderRequestRow(
+            request.Id,
+            request.MovementName,
+            request.MovementType,
+            request.VerificationInfo,
+            profiles.GetValueOrDefault(request.UserId)?.FullName,
+            users.GetValueOrDefault(request.UserId)?.Email,
+            request.SubmittedAt)).ToList();
+        foreach (var request in _leaderRequests)
+            _leaderComments.TryAdd(request.Id, string.Empty);
+
+        var movements = await db.Movements
+            .AsNoTracking()
+            .Include(movement => movement.Leaders)
+            .Where(movement => movement.PublicationStatus == MovementPublicationStatus.PendingReview)
+            .OrderBy(movement => movement.CreatedAt)
+            .ToListAsync();
+        var movementLeaderIds = movements.SelectMany(movement => movement.Leaders)
+            .Select(leader => leader.UserId)
+            .Distinct()
+            .ToList();
+        var movementLeaderProfiles = await db.UserProfiles
+            .Where(profile => movementLeaderIds.Contains(profile.UserId))
+            .ToDictionaryAsync(profile => profile.UserId);
+        _publicationRequests = movements.Select(movement => new PublicationRequestRow(
+            movement.Id,
+            movement.Name,
+            movement.Type,
+            movement.Summary,
+            movement.Description,
+            movement.Leaders.Select(leader =>
+                movementLeaderProfiles.GetValueOrDefault(leader.UserId)?.FullName ?? "Руководитель").ToList()))
+            .ToList();
+        foreach (var movement in _publicationRequests)
+            _publicationComments.TryAdd(movement.Id, string.Empty);
+    }
+
+    private async Task ReviewLeaderAsync(int requestId, bool approve)
+    {
+        if (string.IsNullOrWhiteSpace(_reviewerUserId))
+        {
+            _statusMessage = "Не удалось определить администратора.";
+            return;
+        }
+
+        var result = await Workflow.ReviewLeaderRequestAsync(
+            requestId,
+            _reviewerUserId,
+            approve,
+            _leaderComments.GetValueOrDefault(requestId, string.Empty));
+        _statusMessage = GetResultMessage(result, approve ? "Руководитель подтверждён." : "Запрос отклонён.");
+        await ReloadAsync();
+    }
+
+    private async Task ReviewPublicationAsync(int movementId, bool approve)
+    {
+        if (string.IsNullOrWhiteSpace(_reviewerUserId))
+        {
+            _statusMessage = "Не удалось определить администратора.";
+            return;
+        }
+
+        var result = await Workflow.ReviewPublicationAsync(
+            movementId,
+            _reviewerUserId,
+            approve,
+            _publicationComments.GetValueOrDefault(movementId, string.Empty));
+        _statusMessage = GetResultMessage(result, approve ? "Карточка опубликована." : "Карточка возвращена на доработку.");
+        await ReloadAsync();
+    }
+
+    private static string GetResultMessage(MovementWorkflowResult result, string success) => result switch
+    {
+        MovementWorkflowResult.Success => success,
+        MovementWorkflowResult.NotFound => "Запись не найдена.",
+        MovementWorkflowResult.AlreadyReviewed => "Запись уже обработана.",
+        MovementWorkflowResult.InvalidInput => "Карточка не заполнена для публикации.",
+        _ => "Не удалось обработать запрос."
+    };
+}

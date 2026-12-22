@@ -1,0 +1,146 @@
+@page "/blocked"
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@using Microsoft.EntityFrameworkCore
+@rendermode InteractiveServer
+@inject IDbContextFactory<ApplicationDbContext> DbFactory
+@inject BanAppealTicketService AppealTickets
+
+<div class="blocked-page">
+    <span class="section-index">DEGA.TEAM / ДОСТУП</span>
+    <div class="blocked-mark">×</div>
+    <h1>Доступ к учётной записи ограничен.</h1>
+    <p>Эта учётная запись заблокирована после рассмотрения жалоб или по решению администратора. Самостоятельная разблокировка невозможна.</p>
+    <p>Решение о снятии блокировки принимает администратор DEGA.TEAM.</p>
+
+    @if (!_ticketValid)
+    {
+        <p>Чтобы подтвердить учётную запись и подать апелляцию, войдите через VK ID.</p>
+        <a class="button-dark" href="/auth/login-vk">Войти через VK ID ↗</a>
+    }
+    else if (_appealSubmitted)
+    {
+        <div class="editorial-empty compact">Апелляция отправлена и ожидает рассмотрения администратором.</div>
+    }
+    else if (_appealPending)
+    {
+        <div class="editorial-empty compact">Ваша апелляция уже ожидает рассмотрения администратором.</div>
+    }
+    else
+    {
+        <p>Апелляция будет связана с подтверждённой учётной записью @_email. Укажите имя и кратко опишите ситуацию.</p>
+        <div class="blocked-appeal-form">
+            <label>Имя и Фамилия
+                <input class="editorial-input" @bind="_fullName" maxlength="200" autocomplete="name" />
+            </label>
+            <label>Сообщение администрации
+                <textarea class="editorial-textarea" @bind="_message" rows="4" maxlength="4000"></textarea>
+            </label>
+            @if (!string.IsNullOrWhiteSpace(_validationMessage))
+            {
+                <p class="blocked-appeal-validation" role="alert">@_validationMessage</p>
+            }
+            <button type="button" class="button-dark" @onclick="SendAppealAsync" disabled="@_saving">@( _saving ? "Отправляем…" : "Отправить апелляцию ↗")</button>
+        </div>
+    }
+
+    <a class="text-arrow" href="/">Вернуться на главную</a>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "ticket")]
+    public string? AppealTicket { get; set; }
+
+    private string _userId = "";
+    private string _email = "";
+    private string _fullName = "";
+    private string _message = "";
+    private string _validationMessage = "";
+    private bool _ticketValid;
+    private bool _appealPending;
+    private bool _appealSubmitted;
+    private bool _saving;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _ticketValid = AppealTickets.TryGetUserId(AppealTicket, out _userId);
+        _appealPending = false;
+        if (!_ticketValid)
+            return;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.Include(item => item.Profile).FirstOrDefaultAsync(item => item.Id == _userId);
+        if (user is null || !user.IsBanned)
+        {
+            _ticketValid = false;
+            return;
+        }
+
+        _email = user.Email ?? "";
+        _fullName = user.Profile?.FullName ?? "";
+        _appealPending = await db.BanAppeals.AnyAsync(appeal =>
+            appeal.UserId == _userId && appeal.Status == BanAppealStatus.Pending);
+    }
+
+    private async Task SendAppealAsync()
+    {
+        _validationMessage = "";
+        var fullName = _fullName.Trim();
+        var message = _message.Trim();
+        if (string.IsNullOrWhiteSpace(fullName) || string.IsNullOrWhiteSpace(message))
+        {
+            _validationMessage = "Заполните имя и фамилию, а также сообщение администрации.";
+            return;
+        }
+
+        if (fullName.Length > 200 || message.Length > 4000)
+        {
+            _validationMessage = "Проверьте длину полей и попробуйте ещё раз.";
+            return;
+        }
+
+        if (!AppealTickets.TryGetUserId(AppealTicket, out var userId) || userId != _userId)
+        {
+            _ticketValid = false;
+            _validationMessage = "Срок подтверждения истёк. Войдите через VK ID ещё раз.";
+            return;
+        }
+
+        _saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var user = await db.Users.FirstOrDefaultAsync(item => item.Id == userId && item.IsBanned);
+            if (user is null)
+            {
+                _ticketValid = false;
+                _validationMessage = "Эта учётная запись больше не заблокирована.";
+                return;
+            }
+
+            var existingAppeal = await db.BanAppeals.FirstOrDefaultAsync(appeal =>
+                appeal.UserId == userId && appeal.Status == BanAppealStatus.Pending);
+            if (existingAppeal is not null)
+            {
+                _appealPending = true;
+                return;
+            }
+
+            db.BanAppeals.Add(new BanAppeal
+            {
+                UserId = userId,
+                FullName = fullName,
+                Message = message,
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            _appealSubmitted = true;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

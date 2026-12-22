@@ -1,0 +1,158 @@
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Services
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IDbContextFactory<ApplicationDbContext> DbFactory
+@implements IDisposable
+
+@if (_showContactRequirement)
+{
+    <div class="contact-requirement-backdrop" role="presentation">
+        <section class="contact-requirement-modal" role="dialog" aria-modal="true" aria-labelledby="contact-requirement-title">
+            <a class="contact-requirement-close" href="/" aria-label="Закрыть">×</a>
+            <span class="section-index">DEGA.TEAM / ПРОФИЛЬ</span>
+            <h2 id="contact-requirement-title">Для продолжения использования сервиса укажите один из контактов для связи</h2>
+            <div class="contact-requirement-fields">
+                <label>ВКонтакте
+                    <input class="editorial-input" type="url" @bind="_vkUrl" maxlength="500" placeholder="https://vk.com/username" />
+                </label>
+                <label>Telegram
+                    <input class="editorial-input" type="url" @bind="_telegramUrl" maxlength="500" placeholder="https://t.me/username" />
+                </label>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_contactError))
+            {
+                <p class="contact-requirement-error" role="alert">@_contactError</p>
+            }
+            <button type="button" class="button-dark" disabled="@_savingContact" @onclick="SaveRequiredContactAsync">
+                @(_savingContact ? "Сохраняем…" : "Сохранить контакт")
+            </button>
+        </section>
+    </div>
+}
+
+@code {
+    protected override async Task OnInitializedAsync()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        await CheckContactRequirementAsync();
+    }
+
+    private async void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        await InvokeAsync(CheckContactRequirementAsync);
+    }
+
+    private async Task CheckContactRequirementAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        if (DemoMode.IsDemo(state.User))
+        {
+            _showContactRequirement = false;
+            return;
+        }
+        var email = state.User.Identity?.Name;
+        if (string.IsNullOrWhiteSpace(email) || state.User.Identity?.IsAuthenticated != true)
+        {
+            _showContactRequirement = false;
+            return;
+        }
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var profile = await db.UserProfiles
+            .Where(item => item.User != null && item.User.Email == email)
+            .Select(item => new { item.VkUrl, item.TelegramUrl })
+            .FirstOrDefaultAsync();
+
+        var missingContact = profile is null ||
+            (string.IsNullOrWhiteSpace(profile.VkUrl) && string.IsNullOrWhiteSpace(profile.TelegramUrl));
+        var relativePath = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].Trim('/');
+        var contactRequiredHere = !IsPublicWithoutContact(relativePath);
+
+        _showContactRequirement = missingContact && contactRequiredHere;
+        if (missingContact)
+        {
+            _vkUrl = profile?.VkUrl ?? "";
+            _telegramUrl = profile?.TelegramUrl ?? "";
+        }
+
+        if (missingContact && contactRequiredHere &&
+            !relativePath.Equals("/profile", StringComparison.OrdinalIgnoreCase))
+        {
+            Nav.NavigateTo("/profile");
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private static bool IsPublicWithoutContact(string path) =>
+        path.Equals("/", StringComparison.OrdinalIgnoreCase) ||
+        path.Equals("/events", StringComparison.OrdinalIgnoreCase) ||
+        path.Equals("/search", StringComparison.OrdinalIgnoreCase) ||
+        path.Equals("/blocked", StringComparison.OrdinalIgnoreCase);
+
+    private bool _showContactRequirement;
+    private string _vkUrl = "";
+    private string _telegramUrl = "";
+    private string _contactError = "";
+    private bool _savingContact;
+
+    private async Task SaveRequiredContactAsync()
+    {
+        _contactError = "";
+        if (!SocialLinks.TryNormalizeVk(_vkUrl, out var vkUrl))
+        {
+            _contactError = "Укажите корректную ссылку на профиль ВКонтакте.";
+            return;
+        }
+        if (!SocialLinks.TryNormalizeTelegram(_telegramUrl, out var telegramUrl))
+        {
+            _contactError = "Укажите корректную ссылку на профиль Telegram.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(vkUrl) && string.IsNullOrWhiteSpace(telegramUrl))
+        {
+            _contactError = "Добавьте хотя бы один контакт: ВКонтакте или Telegram.";
+            return;
+        }
+
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        if (DemoMode.IsDemo(state.User))
+            return;
+        var email = state.User.Identity?.Name;
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            _contactError = "Не удалось определить учётную запись. Войдите в сервис заново.";
+            return;
+        }
+
+        _savingContact = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var profile = await db.UserProfiles
+                .FirstOrDefaultAsync(item => item.User != null && item.User.Email == email);
+            if (profile is null)
+            {
+                _contactError = "Профиль пользователя не найден. Обновите страницу и попробуйте снова.";
+                return;
+            }
+
+            profile.VkUrl = vkUrl;
+            profile.TelegramUrl = telegramUrl;
+            await db.SaveChangesAsync();
+            _showContactRequirement = false;
+        }
+        finally
+        {
+            _savingContact = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+    }
+}

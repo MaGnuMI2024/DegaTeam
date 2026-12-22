@@ -1,0 +1,12 @@
+# Local development / runtime files
+bin/
+obj/
+.vs/
+*.user
+*.suo
+Data/*.db-shm
+Data/*.db-wal
+wwwroot/uploads/avatars/*
+!wwwroot/uploads/avatars/.gitkeep
+
+App_Data/vapid-keys.json

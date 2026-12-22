@@ -1,0 +1,45 @@
+@page "/auth/login-vk"
+@rendermode InteractiveServer
+@inject IJSRuntime JS
+@inject IConfiguration Configuration
+
+<main class="vkid-login-page">
+    <section class="vkid-login-panel">
+        <span class="section-index">DEGA.TEAM / ВХОД</span>
+        <h1>Войди через VK ID</h1>
+        <p>Авторизируйся через VK ID для дальнейшего использования сервиса.</p>
+        @if (_configurationMissing)
+        {
+            <p class="vkid-login-status" role="alert">Вход через VK ID не настроен. Проверь App ID и адрес перенаправления.</p>
+        }
+        else
+        {
+            <div id="vkid-one-tap"
+                 class="vkid-login-widget"
+                 data-app-id="@_appId"
+                 data-redirect-url="@_redirectUrl"></div>
+            <p id="vkid-login-status" class="vkid-login-status" role="status" aria-live="polite"></p>
+        }
+        <a class="button-light" href="/auth/demo">Войти в демо-режим</a>
+        <a class="text-arrow" href="/">Вернуться на главную</a>
+    </section>
+</main>
+
+@code {
+    private bool _configurationMissing;
+    private int _appId;
+    private string _redirectUrl = string.Empty;
+
+    protected override void OnInitialized()
+    {
+        _redirectUrl = Configuration["Authentication:VKID:RedirectUrl"] ?? string.Empty;
+        _configurationMissing = !int.TryParse(Configuration["Authentication:VKID:AppId"], out _appId)
+            || string.IsNullOrWhiteSpace(_redirectUrl);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && !_configurationMissing)
+            await JS.InvokeVoidAsync("degaVkId.initialize", _appId, _redirectUrl);
+    }
+}
