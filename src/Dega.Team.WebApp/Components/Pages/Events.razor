@@ -6,7 +6,6 @@
 @using Dega.Team.WebApp.Integrations.University
 @using Dega.Team.WebApp.Services
 @inject IPushNotificationService PushNotifications
-@inject IDstuNewsService NewsService
 @inject ApplicationDbContext Db
 @inject NavigationManager Nav
 @inject IJSRuntime JS
@@ -161,24 +160,30 @@
             <div><span class="section-index">02 / ВСЕ МЕРОПРИЯТИЯ</span><h2>Афиша</h2></div>
             <div class="afisha-filters">
                 <input class="editorial-input" placeholder="Поиск по названию" @bind="SearchText" @bind:event="oninput" />
-                <select class="editorial-select" @bind="SelectedType"><option value="">Все типы</option>@foreach (var category in Categories){<option value="@category">@category</option>}</select>
+                <select class="editorial-select" @bind="SelectedType">
+                    <option value="">Все типы</option>
+                    @foreach (var category in StandardEventTypes) { <option value="@category">@category</option> }
+                </select>
             </div>
         </div>
         <nav class="event-feed-tabs" role="tablist" aria-label="Лента мероприятий">
             <button type="button" role="tab" aria-selected="@_showFavoritesOnly" class="event-feed-tab @(_showFavoritesOnly ? "active" : "")" @onclick="ShowFavoriteEvents">
-                Избранное <span>@FavoriteEventCount</span>
+                <span class="event-favorite-count">@FavoriteEventCount</span> Избранное
             </button>
             <button type="button" role="tab" aria-selected="@(!_showFavoritesOnly)" class="event-feed-tab @(!_showFavoritesOnly ? "active" : "")" @onclick="ShowEventFeed">
                 Лента
             </button>
         </nav>
+        <button type="button" class="event-feed-back-to-top event-feed-back-to-top-fixed" aria-label="Вернуться в начало страницы" title="Наверх" onclick="window.degaFeed && window.degaFeed.scrollToTop()">
+            <img src="/images/events/arrow-up.png" alt="" aria-hidden="true" />
+        </button>
         @if (_eventsLoading)
         {
             <div class="loading-line">Загружаем афишу ДГТУ…</div>
         }
         else if (!string.IsNullOrWhiteSpace(_eventsError) && !_showFavoritesOnly)
         {
-            <div class="editorial-empty">Не удалось получить афишу. Проверь подключение и повтори попытку. <button class="text-arrow" @onclick="LoadEventsAsync">Повторить ↻</button></div>
+            <div class="editorial-empty">Не удалось загрузить локальную афишу. Попробуй обновить страницу. <button class="text-arrow" @onclick="LoadEventsAsync">Повторить ↻</button></div>
         }
         else if (!FeedEvents.Any())
         {
@@ -199,26 +204,39 @@
                 @foreach (var ev in FeedEvents)
                 {
                     var hasImage = ev.HasImage;
+                    var hasVideo = !string.IsNullOrWhiteSpace(ev.VideoUrl);
                     var isFavorite = IsEventFavorite(ev);
-                    <article class="event-feed-post @(hasImage ? "has-cover" : "no-cover")"
-                             @onclick="() => HandleEventCardTapAsync(ev)"
-                             @ondblclick:preventDefault="true">
+                    <article class="event-feed-post @((hasImage || hasVideo) ? "has-cover" : "no-cover") @(hasVideo ? "has-video" : "no-video")"
+                             data-event-key="@GetFavoriteEventKey(ev)">
+                        @if (hasVideo)
+                        {
+                            <video class="event-feed-cover event-feed-cover-video"
+                                   src="@ev.VideoUrl"
+                                   poster="@(hasImage ? ev.ImageUrl : null)"
+                                   autoplay="autoplay"
+                                   muted="muted"
+                                   loop="loop"
+                                   playsinline="playsinline"
+                                   webkit-playsinline="true"
+                                   preload="auto"
+                                   data-event-title="@ev.Title"
+                                   onerror="window.degaFeed && window.degaFeed.handleVideoError(this)"
+                                   onloadeddata="window.degaFeed && window.degaFeed.handleVideoLoaded(this)"
+                                   aria-label="Видео мероприятия"></video>
+                        }
                         @if (hasImage)
                         {
-                            <img class="event-feed-cover" src="@ev.ImageUrl" alt="" loading="lazy" decoding="async" />
+                            <div class="event-feed-art event-feed-image-placeholder" aria-hidden="true"></div>
+                            <img class="event-feed-cover event-feed-cover-image" src="@ev.ImageUrl" alt="" loading="lazy" decoding="async" onerror="this.style.display='none'" />
                         }
                         else
                         {
-                            <div class="event-feed-art" aria-hidden="true"></div>
+                            <div class="event-feed-art event-feed-image-placeholder" aria-hidden="true"></div>
                         }
                         <div class="event-feed-shade"></div>
-                        @if (!string.IsNullOrWhiteSpace(ev.Url))
+                        @if (_heartBurstEventKey == GetFavoriteEventKey(ev))
                         {
-                            <a class="event-feed-source" href="@ev.Url" target="_blank" rel="noopener noreferrer" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
-                                <img src="/images/events/location.png" alt="" aria-hidden="true" />
-                                <span><strong>Мероприятие ДГТУ</strong><small>Открыть на сайте университета</small></span>
-                                <b aria-hidden="true">↗</b>
-                            </a>
+                            <div class="event-feed-heart-burst" aria-hidden="true"><img src="/images/events/heart-filled.png" alt="" /></div>
                         }
                         <div class="event-feed-actions" aria-label="Действия с мероприятием">
                             <div class="event-feed-favorite-group">
@@ -247,9 +265,6 @@
                             <p>@GetSummary(ev)</p>
                             <div class="event-feed-bottom">
                                 <span class="event-feed-location"><img src="/images/events/location.png" alt="" aria-hidden="true" />@GetEventVenueLabel(ev)</span>
-                                <button type="button" class="event-feed-back-to-top" aria-label="Вернуться в начало страницы" title="Наверх" @onclick="ScrollToTopAsync" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
-                                    <img src="/images/events/arrow-up.png" alt="" aria-hidden="true" />
-                                </button>
                                 <button type="button" class="event-feed-details" @onclick="() => OpenEvent(ev)" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">О событии <span aria-hidden="true">↗</span></button>
                             </div>
                         </div>
@@ -354,7 +369,8 @@
     private HashSet<string> _favoriteEventKeys = new(StringComparer.Ordinal);
     private Dictionary<string, int> _eventFavoriteCounts = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _favoriteOperationLock = new(1, 1);
-    private List<string> Categories = [];
+    private static readonly string[] StandardEventTypes =
+        ["Наука", "Конференция", "Встреча", "Хакатон", "Олимпиада", "Акция", "Спорт", "Культура", "Фестиваль"];
     private DstuNewsItem? _selectedEvent;
     private string SelectedCampusId = "gagarina";
     private string? SelectedBuildingId;
@@ -375,8 +391,7 @@
     private bool _lastMobileMapOpen;
     private string? _lastMapCampusId;
     private DotNetObjectReference<Events>? _mobileMapDotNet;
-    private string? _lastEventTapKey;
-    private DateTime _lastEventTapAtUtc;
+    private string? _heartBurstEventKey;
 
     private Campus CurrentCampus => Campuses.First(c => c.Id == SelectedCampusId);
     private int FavoriteEventCount => _favoriteEvents.Count;
@@ -399,7 +414,8 @@
 
             return _events
                 .Where(ev =>
-                    (!hasSearch && ev.IsTop) ||
+                    (!hasSearch && ev.IsTop &&
+                     (string.IsNullOrWhiteSpace(SelectedType) || ev.Category.Equals(SelectedType, StringComparison.OrdinalIgnoreCase))) ||
                     (GetCampusIdForEvent(ev) == SelectedCampusId
                      && (string.IsNullOrWhiteSpace(SelectedType) || ev.Category.Equals(SelectedType, StringComparison.OrdinalIgnoreCase))
                      && (!hasSearch || ev.Title.Contains(search, StringComparison.OrdinalIgnoreCase) || ev.Location.Contains(search, StringComparison.OrdinalIgnoreCase))))
@@ -448,7 +464,14 @@
         {
             _mobileMapDotNet = DotNetObjectReference.Create(this);
             await TryInvokeMapJsAsync("degaCampusMap.initializeMobileOverlay", _mobileMapDotNet);
+            await TryInvokeMapJsAsync("degaFeed.initializeCardGestures", _mobileMapDotNet);
         }
+
+        // The muted/loop attributes alone do not always take effect when Blazor
+        // patches the video element after hydration; enforce autoplay without sound.
+        try { await JS.InvokeVoidAsync("degaFeed.ensureFeedVideos"); }
+        catch (Microsoft.JSInterop.JSDisconnectedException) { }
+        catch (JSException) { }
 
         if (_isMobileMapOpen != _lastMobileMapOpen)
         {
@@ -514,8 +537,8 @@
     {
         if (_mobileMapDotNet is null) return;
 
+        await TryInvokeMapJsAsync("degaFeed.disposeCardGestures");
         await TryInvokeMapJsAsync("degaCampusMap.disposeMobileOverlay");
-
         _mobileMapDotNet.Dispose();
     }
 
@@ -525,15 +548,45 @@
         _eventsError = "";
         try
         {
-            _events = await NewsService.GetUpcomingEventsAsync();
+            var manualEvents = await Db.Events.AsNoTracking()
+                .Where(item => item.ExternalId.StartsWith(Event.ManualExternalIdPrefix))
+                .ToListAsync();
+            _events = manualEvents.Select(item =>
+            {
+                var localDate = DateTime.SpecifyKind(item.EventDate, DateTimeKind.Utc).ToLocalTime();
+                return new DstuNewsItem(item.Title, item.Category,
+                    localDate.ToString("d MMMM yyyy", System.Globalization.CultureInfo.GetCultureInfo("ru-RU")),
+                    item.SourceUrl, item.ImageUrl, item.Location, localDate, item.Description, item.ExternalId, true,
+                    item.VideoUrl)
+                { IsTop = item.IsTop };
+            }).ToList();
             _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
-            Categories = _events.Select(e => e.Category).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
+            _events = _events.Select(ev => ev with { Category = NormalizeStandardEventType(ev.Category, ev.Title) }).ToList();
         }
         catch (Exception ex)
         {
             _eventsError = ex.Message;
         }
         finally { _eventsLoading = false; }
+    }
+
+    private static string NormalizeStandardEventType(string? sourceType, string? content)
+    {
+        var normalizedSource = (sourceType ?? string.Empty).ToLowerInvariant().Replace('ё', 'е');
+        if (normalizedSource.Contains("факультет") || normalizedSource.Contains("институт") ||
+            normalizedSource.Contains("кафедр") || normalizedSource.Contains("направлен"))
+            normalizedSource = string.Empty;
+        var text = $"{normalizedSource} {content}".ToLowerInvariant().Replace('ё', 'е');
+        if (text.Contains("хакатон")) return "Хакатон";
+        if (text.Contains("олимпиад")) return "Олимпиада";
+        if (text.Contains("конференц")) return "Конференция";
+        if (text.Contains("встреч")) return "Встреча";
+        if (text.Contains("акци") || text.Contains("субботник") || text.Contains("донор")) return "Акция";
+        if (text.Contains("спорт") || text.Contains("соревнован") || text.Contains("турнир")) return "Спорт";
+        if (text.Contains("культур") || text.Contains("концерт") || text.Contains("выстав") || text.Contains("театр")) return "Культура";
+        if (text.Contains("наук") || text.Contains("научн") || text.Contains("исследован")) return "Наука";
+        if (text.Contains("фестивал")) return "Фестиваль";
+        return string.Empty;
     }
 
     private void SelectCampus(string campusId)
@@ -658,12 +711,13 @@
     private static DstuNewsItem ToNewsItem(EventFavorite favorite) =>
         new(
             favorite.Title,
-            favorite.Category,
+            NormalizeStandardEventType(favorite.Category, favorite.Title),
             favorite.DateText,
             favorite.Url,
             favorite.ImageUrl,
             favorite.Location,
-            AdminKey: favorite.EventKey)
+            AdminKey: favorite.EventKey,
+            VideoUrl: favorite.VideoUrl)
         {
             IsTop = favorite.IsTop
         };
@@ -671,22 +725,28 @@
     private bool IsEventFavorite(DstuNewsItem ev) =>
         _favoriteEventKeys.Contains(GetFavoriteEventKey(ev));
 
-    private Task HandleEventCardTapAsync(DstuNewsItem ev)
+    // Called by the delegated pointer handler in dega-feed.js. The browser detects
+    // each gesture locally, so repeated double-taps are independent toggle actions.
+    [JSInvokable]
+    public async Task HandleFeedCardGestureAsync(string eventKey, bool isDoubleTap)
     {
-        var eventKey = GetFavoriteEventKey(ev);
-        var now = DateTime.UtcNow;
-        if (string.Equals(_lastEventTapKey, eventKey, StringComparison.Ordinal) &&
-            now - _lastEventTapAtUtc <= TimeSpan.FromMilliseconds(500))
-        {
-            _lastEventTapKey = null;
-            _lastEventTapAtUtc = default;
-            return ToggleEventFavoriteAsync(ev);
-        }
+        if (string.IsNullOrWhiteSpace(eventKey))
+            return;
 
-        _lastEventTapKey = eventKey;
-        _lastEventTapAtUtc = now;
-        OpenEvent(ev);
-        return Task.CompletedTask;
+        var eventItem = FeedEvents
+            .Concat(_events)
+            .Concat(_favoriteEvents.Select(ToNewsItem))
+            .FirstOrDefault(item => string.Equals(GetFavoriteEventKey(item), eventKey, StringComparison.Ordinal));
+
+        if (eventItem is null)
+            return;
+
+        if (isDoubleTap)
+            await ToggleEventFavoriteAsync(eventItem, showHeartBurst: true);
+        else
+            OpenEvent(eventItem);
+
+        await InvokeAsync(StateHasChanged);
     }
 
     private int GetFavoriteCount(DstuNewsItem ev) =>
@@ -734,8 +794,17 @@
         }
     }
 
-    private async Task ToggleEventFavoriteAsync(DstuNewsItem ev)
+    private async Task ToggleEventFavoriteAsync(DstuNewsItem ev, bool showHeartBurst = false)
     {
+        if (showHeartBurst)
+        {
+            _heartBurstEventKey = GetFavoriteEventKey(ev);
+            _ = Task.Delay(850).ContinueWith(_ =>
+            {
+                _heartBurstEventKey = null;
+                _ = InvokeAsync(StateHasChanged);
+            });
+        }
         _shareFallbackUrl = "";
         if (_isDemo)
         {
@@ -789,6 +858,7 @@
         DateText = ev.DateText,
         Url = ev.Url,
         ImageUrl = ev.ImageUrl,
+        VideoUrl = ev.VideoUrl,
         Location = ev.Location,
         IsTop = ev.IsTop
     };

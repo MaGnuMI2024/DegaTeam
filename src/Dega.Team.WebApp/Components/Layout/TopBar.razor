@@ -47,6 +47,10 @@
                             }
                         </a>
                         <a href="/profile" class="site-account">@GetShortName(auth.User.Identity?.Name)</a>
+                        @if (auth.User.IsInRole("Moderator") || auth.User.IsInRole("Admin"))
+                        {
+                            <a href="/moderator/events" class="moderator-header-link">Модерация ↗</a>
+                        }
                         <form method="post" action="/auth/logout" class="site-logout-form"><button type="submit">Выйти</button></form>
                     }
                 </Authorized>

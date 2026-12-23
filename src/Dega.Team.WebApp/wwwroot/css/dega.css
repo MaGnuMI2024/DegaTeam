@@ -1181,3 +1181,23 @@ html,body{min-width:0}
   .home-editorial .home-feature-link strong{margin:5px 0 3px;font-size:17px}
   .home-editorial .home-feature-link p{font-size:11px;line-height:1.3}
 }
+
+
+
+/* Keep desktop navigation visually balanced within the header. */
+@media (min-width: 1100px) {
+    .site-nav { transform: translateX(-14px); }
+}
+
+
+
+.moderator-application-form { display: grid; gap: 14px; max-width: 760px; }
+.moderator-application-form label { display: grid; gap: 7px; color: var(--ink, #20242a); font-size: 13px; font-weight: 700; }
+.moderator-application-form .editorial-input,
+.moderator-application-form .editorial-select,
+.moderator-application-form .editorial-textarea { width: 100%; }
+.moderator-application-form small { color: var(--muted-ink, #737982); }
+.moderator-application-status { padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper-2); }
+.moderator-resume-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.moderator-list-heading { margin-top: 34px; }
+.form-validation-message { color: #a33a32; font-size: 13px; }

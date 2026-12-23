@@ -212,6 +212,11 @@ namespace Dega.Team.WebApp.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("VideoUrl")
+                        .IsRequired()
+                        .HasMaxLength(1500)
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("IsFeatured")
                         .HasColumnType("INTEGER");
 
@@ -232,6 +237,8 @@ namespace Dega.Team.WebApp.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ExternalId").IsUnique();
 
                     b.ToTable("Events");
                 });
@@ -346,12 +353,94 @@ namespace Dega.Team.WebApp.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("VideoUrl")
+                        .IsRequired()
+                        .HasMaxLength(1500)
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("UserId", "EventKey")
                         .IsUnique();
 
                     b.ToTable("EventFavorites");
+                });
+
+            modelBuilder.Entity("Dega.Team.WebApp.Data.Entities.EventSubmission", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(6000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("EventDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ImageUrl")
+                        .IsRequired()
+                        .HasMaxLength(1500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("VideoUrl")
+                        .IsRequired()
+                        .HasMaxLength(1500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Location")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("PublishedEventId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ReviewComment")
+                        .IsRequired()
+                        .HasMaxLength(1200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ReviewedByUserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceUrl")
+                        .IsRequired()
+                        .HasMaxLength(1500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("SubmittedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubmittedByUserId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubmittedByUserId");
+
+                    b.HasIndex("Status", "SubmittedAt");
+
+                    b.ToTable("EventSubmissions");
                 });
 
             modelBuilder.Entity("Dega.Team.WebApp.Data.Entities.EventRegistration", b =>
@@ -459,6 +548,38 @@ namespace Dega.Team.WebApp.Migrations
                     b.HasIndex("ChatId");
 
                     b.ToTable("Messages");
+                });
+
+            modelBuilder.Entity("Dega.Team.WebApp.Data.Entities.ModeratorApplication", b =>
+                {
+                    b.Property<int>("Id").ValueGeneratedOnAdd().HasColumnType("INTEGER");
+                    b.Property<string>("AdminComment").IsRequired().HasMaxLength(1200).HasColumnType("TEXT");
+                    b.Property<string>("Faculty").IsRequired().HasMaxLength(160).HasColumnType("TEXT");
+                    b.Property<string>("FullName").IsRequired().HasMaxLength(120).HasColumnType("TEXT");
+                    b.Property<string>("GroupName").IsRequired().HasMaxLength(40).HasColumnType("TEXT");
+                    b.Property<string>("Resume").IsRequired().HasMaxLength(8000).HasColumnType("TEXT");
+                    b.Property<DateTime?>("ReviewedAt").HasColumnType("TEXT");
+                    b.Property<string>("ReviewedByUserId").HasColumnType("TEXT");
+                    b.Property<DateTime>("SubmittedAt").HasColumnType("TEXT");
+                    b.Property<int>("Status").HasColumnType("INTEGER");
+                    b.Property<string>("UserId").IsRequired().HasColumnType("TEXT");
+                    b.HasKey("Id");
+                    b.HasIndex("Status", "SubmittedAt");
+                    b.HasIndex("UserId", "Status").IsUnique().HasFilter("\"Status\" = 0");
+                    b.ToTable("ModeratorApplications");
+                });
+
+            modelBuilder.Entity("Dega.Team.WebApp.Data.Entities.AdminAuditLog", b =>
+                {
+                    b.Property<int>("Id").ValueGeneratedOnAdd().HasColumnType("INTEGER");
+                    b.Property<string>("Action").IsRequired().HasMaxLength(100).HasColumnType("TEXT");
+                    b.Property<string>("ActorUserId").IsRequired().HasColumnType("TEXT");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("TEXT");
+                    b.Property<string>("Details").IsRequired().HasMaxLength(2000).HasColumnType("TEXT");
+                    b.Property<string>("TargetUserId").IsRequired().HasColumnType("TEXT");
+                    b.HasKey("Id");
+                    b.HasIndex("TargetUserId", "CreatedAt");
+                    b.ToTable("AdminAuditLogs");
                 });
 
             modelBuilder.Entity("Dega.Team.WebApp.Data.Entities.Movement", b =>

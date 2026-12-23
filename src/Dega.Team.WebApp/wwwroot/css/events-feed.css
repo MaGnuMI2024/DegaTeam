@@ -515,6 +515,12 @@
         transform: translate(-50%, -50%);
     }
 
+    /* The fixed back-to-top button must not inherit this legacy centering transform:
+       it would shift the fixed button up-left by half its size. */
+    .event-feed-back-to-top-fixed {
+        transform: none !important;
+    }
+
     .event-feed-location {
         font-size: 10px;
     }
@@ -529,6 +535,12 @@
         scroll-padding-top: 56px;
         scroll-padding-bottom: calc(58px + env(safe-area-inset-bottom));
         scroll-snap-type: y mandatory;
+    }
+
+    /* The page top must be a valid snap position, otherwise the "back to top"
+       button cannot rest the viewport above the first card. */
+    .events-page > .events-heading {
+        scroll-snap-align: start;
     }
 
     .event-feed-list {
@@ -554,4 +566,511 @@
     .event-feed-action {
         transition: none;
     }
+}
+
+
+/* Editorial afisha cards: desktop treatment follows the supplied reference. */
+@media (min-width: 821px) {
+    .event-feed-tabs {
+        justify-content: center;
+        gap: 42px;
+        margin: 12px auto 24px;
+        width: fit-content;
+        min-width: 280px;
+    }
+    .event-feed-tab:last-child { margin-left: 0; }
+    .event-feed-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: stretch;
+        gap: 18px;
+    }
+    .event-feed-post {
+        height: 520px;
+        min-height: 0;
+        border: 1px solid #e6e6e3;
+        border-radius: 14px;
+        background: #f0f0ee;
+        color: #171717;
+        box-shadow: 0 2px 8px rgba(20, 24, 30, .035);
+        transition: transform .24s ease, box-shadow .24s ease, border-color .24s ease;
+    }
+    .event-feed-post:hover {
+        transform: translateY(-5px);
+        border-color: #d3d9e5;
+        box-shadow: 0 18px 38px rgba(20, 30, 50, .12);
+    }
+    .event-feed-post.has-cover .event-feed-cover {
+        z-index: -1;
+        height: 42%;
+        bottom: auto;
+        object-fit: cover;
+        transition: transform .45s ease;
+    }
+    .event-feed-post:hover .event-feed-cover { transform: scale(1.035); }
+    .event-feed-shade {
+        background: linear-gradient(180deg, rgba(0,0,0,.03) 0%, rgba(240,240,238,.03) 36%, #f0f0ee 43%, #f0f0ee 100%);
+    }
+    .event-feed-art { height: 42%; }
+    .event-feed-copy {
+        right: 24px;
+        bottom: 20px;
+        left: 24px;
+    }
+    .event-feed-meta { color: #2456b8; }
+    .event-feed-meta > span:first-child {
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+    .event-feed-meta time { margin-left: auto; color: #2456b8; }
+    .event-feed-copy h3 {
+        margin: 16px 0 10px;
+        color: #171717;
+        font-size: clamp(22px, 2vw, 30px);
+        line-height: 1.15;
+        -webkit-line-clamp: 2;
+    }
+    .event-feed-copy > p {
+        color: #62676d;
+        font-size: 13px;
+        -webkit-line-clamp: 3;
+    }
+    .event-feed-bottom { border-top-color: #d6d6d2; }
+    .event-feed-location { color: #666b70; }
+    .event-feed-location img { filter: none; }
+    .event-feed-details {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: #171717;
+        font-size: 13px;
+    }
+    .event-feed-details:hover { background: rgba(36,86,184,.08); }
+    .event-feed-actions { top: 16px; right: 16px; bottom: auto; }
+    .event-feed-action {
+        width: 42px; height: 42px;
+        border-color: rgba(255,255,255,.55);
+        background: rgba(15,20,28,.48);
+    }
+    .event-feed-back-to-top-fixed { display: none !important; }
+}
+
+.event-feed-back-to-top-fixed { display: none; }
+@media (max-width: 820px) {
+    .event-feed-tabs {
+        position: fixed;
+        z-index: 1200;
+        top: calc(76px + env(safe-area-inset-top));
+        left: 50%;
+        width: max-content;
+        max-width: calc(100vw - 150px);
+        justify-content: center;
+        gap: 18px;
+        margin: 0;
+        padding: 0 16px;
+        border: 1px solid rgba(30,40,55,.12);
+        border-radius: 999px;
+        background: rgba(250,250,248,.94);
+        box-shadow: 0 8px 26px rgba(20,30,50,.13);
+        transform: translateX(-50%);
+        backdrop-filter: blur(14px);
+    }
+    .event-feed-tab { min-height: 42px; padding: 0 2px; }
+    .event-feed-tab.active::after { bottom: 0; }
+    .event-feed-back-to-top-fixed {
+        position: fixed;
+        z-index: 1300;
+        right: max(24px, env(safe-area-inset-right));
+        top: calc(75px + env(safe-area-inset-top));
+        bottom: auto;
+        display: grid;
+        width: 44px;
+        height: 44px;
+        min-height: 44px;
+        place-items: center;
+        padding: 0;
+        border: 1px solid rgba(36,86,184,.18);
+        border-radius: 50%;
+        background: #2456b8;
+        color: #fff;
+        box-shadow: 0 8px 24px rgba(20,40,80,.24);
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+    }
+    .event-feed-back-to-top-fixed img { width: 18px; height: 18px; filter: brightness(0) invert(1); transform: none; }
+    .event-feed-bottom .event-feed-back-to-top { display: none !important; }
+    .afisha-content { padding-top: 64px; }
+
+    /* Hide the desktop-only page heading, map launcher and search/filter toolbar
+       on mobile: the feed starts right under the fixed tabs. */
+    .events-heading,
+    .mobile-map-launch,
+    .afisha-toolbar { display: none !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .event-feed-post, .event-feed-cover { transition: none !important; }
+}
+
+.admin-user-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.admin-user-card-link { display: flex; min-width: 0; flex-direction: column; color: inherit; text-decoration: none; }
+.admin-moderator-toggle { flex: 0 0 auto; padding: 8px 10px; font-size: 11px; }
+@media (max-width: 640px) {
+    .admin-user-card { flex-wrap: wrap; }
+    .admin-moderator-toggle { margin-left: 58px; }
+}
+
+
+/* Moderator event workflow */
+.moderator-header-link {
+    display: inline-flex; align-items: center; padding: 8px 11px; border: 1px solid var(--line);
+    border-radius: 999px; color: var(--blue-accent); font-size: 11px; font-weight: 850; text-decoration: none; white-space: nowrap;
+}
+.moderator-header-link:hover { background: var(--paper-2); }
+.moderator-events-page { max-width: 1180px; margin: 0 auto; padding: 26px 0 80px; }
+.moderator-submit-section { padding: 26px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper-2); }
+.moderator-event-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.moderator-event-form label { display: flex; flex-direction: column; gap: 7px; color: var(--muted-ink); font-size: 12px; font-weight: 750; }
+.moderator-event-form label.wide { grid-column: 1 / -1; }
+.moderator-event-form .admin-event-submit { grid-column: 1 / -1; }
+.moderator-submission-row { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 17px 0; border-top: 1px solid var(--line); }
+.moderator-submission-row > div { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
+.moderator-submission-row small { color: var(--muted-ink); font-size: 11px; }
+.moderator-submission-row p { margin: 3px 0 0; color: var(--muted-ink); font-size: 12px; }
+.event-submission-review-card { display: grid; gap: 15px; padding: 20px 0; border-top: 1px solid var(--line); }
+.event-submission-review-main { display: grid; grid-template-columns: minmax(130px, 220px) minmax(0, 1fr); gap: 18px; }
+.event-submission-review-main > img { width: 100%; max-height: 150px; border-radius: 10px; object-fit: cover; background: var(--paper-2); }
+.event-submission-review-main > video { width: 100%; max-height: 150px; border-radius: 10px; object-fit: cover; background: var(--paper-2); }
+.event-submission-review-main h3 { margin: 7px 0; font-size: 23px; }
+.event-submission-review-main p { margin: 6px 0; color: var(--muted-ink); font-size: 13px; line-height: 1.55; }
+.event-submission-review-main a { color: var(--blue-accent); font-size: 12px; font-weight: 800; }
+.event-submission-review-comment { display: flex; max-width: 760px; flex-direction: column; gap: 7px; color: var(--muted-ink); font-size: 11px; font-weight: 750; }
+.event-submission-review-card .admin-actions { flex-direction: row; flex-wrap: wrap; }
+@media (max-width: 820px) {
+    .moderator-events-page { padding: 16px 0 60px; }
+    .moderator-submit-section { padding: 16px; }
+    .moderator-event-form { grid-template-columns: 1fr; }
+    .moderator-event-form label.wide, .moderator-event-form .admin-event-submit { grid-column: auto; }
+    .event-submission-review-main { grid-template-columns: 1fr; }
+    .event-submission-review-main > img { max-height: 190px; }
+    .moderator-submission-row { align-items: flex-start; flex-direction: column; }
+    .event-submission-review-card .admin-actions { flex-direction: column; align-items: stretch; }
+}
+
+.admin-submission-head-actions { display: flex; align-items: center; gap: 12px; }
+
+
+
+/* Event feed refinements */
+.event-feed-art { background: #dfe2e6; }
+.event-feed-fallback-video { display: none; }
+.event-feed-post { transform-style: preserve-3d; will-change: transform; }
+@media (hover: hover) and (pointer: fine) and (min-width: 821px) {
+    .event-feed-post {
+        transition: transform .24s ease, box-shadow .24s ease;
+    }
+    .event-feed-post.motion-tilting {
+        transform: perspective(1100px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg)) translateY(-5px);
+        box-shadow: 0 28px 64px rgba(8,15,25,.28);
+    }
+}
+@media (max-width: 820px) {
+    .event-feed-tabs {
+        top: calc(76px + env(safe-area-inset-top));
+        left: 50%;
+        gap: clamp(8px, 3vw, 18px);
+        padding: 0 clamp(10px, 3vw, 18px);
+        max-width: calc(100vw - 92px);
+    }
+    .event-feed-tab { white-space: nowrap; gap: 5px; }
+    .event-favorite-count { display: inline-flex; min-width: 1.2em; justify-content: center; }
+    .event-feed-back-to-top-fixed {
+        right: max(12px, env(safe-area-inset-right));
+        left: auto;
+        top: calc(76px + env(safe-area-inset-top));
+        bottom: auto;
+        width: 42px;
+        height: 42px;
+        min-height: 42px;
+        padding: 0;
+        border-radius: 50%;
+    }
+    .event-feed-back-to-top-fixed img { width: 17px; height: 17px; }
+    .event-feed-fallback-video {
+        display: block;
+        position: absolute;
+        z-index: -1;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        background: #dfe2e6;
+    }
+    .event-feed-art { background: #dfe2e6; }
+}
+@media (max-width: 390px) {
+    .event-feed-back-to-top-fixed { width: 40px; height: 40px; padding: 0; }
+    .event-feed-tabs { max-width: calc(100vw - 68px); gap: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .event-feed-post { transition: none !important; transform: none !important; }
+}
+
+
+
+.event-feed-art::after { display: none; }
+
+
+/* Refined responsive event feed controls and compact desktop cards. */
+@media (min-width: 821px) {
+    .event-feed-post {
+        height: clamp(360px, 58vh, 520px);
+        width: min(560px, 100%);
+    }
+}
+@media (max-width: 820px) {
+    .event-feed-tabs {
+        margin-top: 0;
+        margin-bottom: 12px;
+        padding-right: 16px;
+        align-items: center;
+        min-height: 44px;
+    }
+    .event-feed-back-to-top-fixed {
+        top: calc(75px + env(safe-area-inset-top));
+        bottom: auto;
+        right: max(24px, env(safe-area-inset-right));
+        width: 44px;
+        height: 44px;
+        padding: 0;
+        border: 1px solid rgba(255,255,255,.28);
+        border-radius: 50%;
+        background: rgba(25, 32, 42, .34) !important;
+        color: #fff !important;
+        box-shadow: 0 3px 14px rgba(0,0,0,.12);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        transition: none !important;
+    }
+    .event-feed-back-to-top-fixed:hover,
+    .event-feed-back-to-top-fixed:focus,
+    .event-feed-back-to-top-fixed:active {
+        background: rgba(25, 32, 42, .34) !important;
+        color: #fff !important;
+        transform: none !important;
+        filter: none !important;
+    }
+}
+
+/* Video covers are mobile-only; desktop always shows the image cover. */
+.event-feed-cover-video { display: none; }
+@media (pointer: coarse) and (hover: none) {
+    .event-feed-cover-video { display: block; }
+    .event-feed-cover-image { display: none; }
+}
+
+
+
+/* Responsive event media policy:
+   desktop/tablet-wide: show the still image only;
+   mobile: show the looping video only. */
+@media screen and (min-width: 821px) and (hover: hover) and (pointer: fine) {
+    .events-page .event-feed-post .event-feed-cover-video {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
+    .events-page .event-feed-post .event-feed-cover-image {
+        display: block !important;
+        visibility: visible !important;
+    }
+}
+
+@media screen and (pointer: coarse) and (hover: none) {
+    .events-page .event-feed-post .event-feed-cover-image {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
+    .events-page .event-feed-post .event-feed-cover-video {
+        display: block !important;
+        visibility: visible !important;
+    }
+}
+
+
+/* Event media layers: video/image are the bottom media plane, gradient is above
+   the media, and all card controls/copy are above the gradient. */
+.events-page .event-feed-post .event-feed-cover {
+    pointer-events: none;
+}
+.events-page .event-feed-post .event-feed-shade {
+    z-index: 1;
+    pointer-events: none;
+}
+.events-page .event-feed-post .event-feed-copy,
+.events-page .event-feed-post .event-feed-actions,
+.events-page .event-feed-post .event-feed-source {
+    z-index: 2;
+}
+.events-page .event-feed-post .event-feed-heart-burst {
+    z-index: 3;
+}
+
+/* On desktop the event image remains the only visible cover. */
+@media screen and (min-width: 821px) and (hover: hover) and (pointer: fine) {
+    .events-page .event-feed-post .event-feed-cover-video {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
+    .events-page .event-feed-post .event-feed-cover-image {
+        display: block !important;
+        visibility: visible !important;
+    }
+}
+
+/* On mobile, show a video only when the event actually has one. Without a
+   video (or after a media error), retain the photo/placeholder fallback. */
+@media screen and (pointer: coarse) and (hover: none) {
+    .events-page .event-feed-post.has-video .event-feed-cover-video {
+        display: block !important;
+        visibility: visible !important;
+        z-index: 0;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+    }
+
+    .events-page .event-feed-post.has-video .event-feed-cover-image,
+    .events-page .event-feed-post.has-video .event-feed-image-placeholder {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
+    .events-page .event-feed-post.no-video .event-feed-cover-video {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
+    .events-page .event-feed-post.no-video .event-feed-cover-image {
+        display: block !important;
+        visibility: visible !important;
+        z-index: 0;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+    }
+
+    .events-page .event-feed-post.video-failed .event-feed-cover-video {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
+    .events-page .event-feed-post.video-failed .event-feed-cover-image {
+        display: block !important;
+        visibility: visible !important;
+    }
+
+    .events-page .event-feed-post.video-failed .event-feed-image-placeholder {
+        display: block !important;
+        visibility: visible !important;
+    }
+}
+
+
+/* A phone in landscape can be wider than 820 CSS pixels. Treat touch-only
+   devices as mobile even when the viewport crosses the desktop width breakpoint. */
+@media (pointer: coarse) and (hover: none) {
+    .events-page .event-feed-list {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+    }
+
+    .events-page .event-feed-post {
+        width: min(560px, 100%);
+        height: clamp(400px, 82svh, 680px);
+    }
+    .events-page .event-feed-post.no-video .event-feed-image-placeholder {
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        height: 100%;
+    }
+    .events-page .event-feed-post.video-failed .event-feed-cover-image {
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+    }
+
+    .events-page .event-feed-post .event-feed-shade {
+        background: linear-gradient(180deg, rgba(5, 9, 15, .55), rgba(5, 9, 15, .02) 34%, rgba(5, 9, 15, .18) 49%, rgba(5, 9, 15, .92) 100%);
+    }
+
+    .events-page .event-feed-post .event-feed-copy {
+        right: 64px;
+        bottom: 15px;
+        left: 15px;
+    }
+
+    .events-page .event-feed-post .event-feed-meta { color: #dbe5f5; }
+    .events-page .event-feed-post .event-feed-meta > span:first-child {
+        padding: 5px 8px;
+        border: 1px solid rgba(255, 255, 255, .22);
+        border-radius: 999px;
+        background: rgba(255, 255, 255, .1);
+    }
+    .events-page .event-feed-post .event-feed-meta time {
+        margin-left: 0;
+        color: rgba(255, 255, 255, .82);
+    }
+    .events-page .event-feed-post .event-feed-copy h3 {
+        margin: 10px 0 7px;
+        color: #fff;
+        font-size: clamp(21px, 6vw, 27px);
+        line-height: 1.08;
+        -webkit-line-clamp: 3;
+    }
+    .events-page .event-feed-post .event-feed-copy > p {
+        margin-bottom: 12px;
+        color: rgba(255, 255, 255, .83);
+        font-size: 12px;
+    }
+    .events-page .event-feed-post .event-feed-bottom { border-top-color: rgba(255, 255, 255, .22); }
+    .events-page .event-feed-post .event-feed-location { color: #fff; }
+    .events-page .event-feed-post .event-feed-location img { filter: brightness(0) invert(1); }
+    .events-page .event-feed-post .event-feed-details { color: #fff; }
+    .events-page .event-feed-post .event-feed-actions {
+        top: auto;
+        right: 9px;
+        bottom: 133px;
+        gap: 15px;
+    }
+    .events-page .event-feed-post .event-feed-action {
+        width: 46px;
+        height: 46px;
+        padding: 8px;
+    }
+}
+
+/* Card gesture recognition is handled on pointerup; prevent mobile double-tap zoom
+   while preserving normal scrolling and pinch zoom. */
+@media (pointer: coarse) {
+  .event-feed-post { touch-action: manipulation; }
 }

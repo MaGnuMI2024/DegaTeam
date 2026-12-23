@@ -12,6 +12,9 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<StudentVerificationRequest> StudentVerificationRequests => Set<StudentVerificationRequest>();
     public DbSet<Event> Events => Set<Event>();
     public DbSet<EventFavorite> EventFavorites => Set<EventFavorite>();
+    public DbSet<EventSubmission> EventSubmissions => Set<EventSubmission>();
+    public DbSet<ModeratorApplication> ModeratorApplications => Set<ModeratorApplication>();
+    public DbSet<AdminAuditLog> AdminAuditLogs => Set<AdminAuditLog>();
     public DbSet<TeamEntity> Teams => Set<TeamEntity>();
     public DbSet<TeamMember> TeamMembers => Set<TeamMember>();
     public DbSet<Movement> Movements => Set<Movement>();
@@ -43,7 +46,14 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             .HasIndex(x => new { x.MovementId, x.UserId })
             .IsUnique()
             .HasFilter("\"Status\" = 0");
+        builder.Entity<Event>().HasIndex(x => x.ExternalId).IsUnique();
         builder.Entity<EventFavorite>().HasIndex(x => new { x.UserId, x.EventKey }).IsUnique();
+        builder.Entity<EventSubmission>().HasIndex(x => new { x.Status, x.SubmittedAt });
+        builder.Entity<EventSubmission>().HasIndex(x => x.SubmittedByUserId);
+        builder.Entity<ModeratorApplication>().HasIndex(x => new { x.UserId, x.Status })
+            .HasFilter("\"Status\" = 0").IsUnique();
+        builder.Entity<ModeratorApplication>().HasIndex(x => new { x.Status, x.SubmittedAt });
+        builder.Entity<AdminAuditLog>().HasIndex(x => new { x.TargetUserId, x.CreatedAt });
         builder.Entity<EventRegistration>().HasIndex(x => new { x.UserId, x.EventTitle }).IsUnique();
         builder.Entity<TeamJoinRequest>().HasIndex(x => new { x.TeamId, x.UserId }).IsUnique();
         builder.Entity<UserProfile>().HasIndex(x => x.UserId).IsUnique();

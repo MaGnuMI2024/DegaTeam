@@ -11,10 +11,11 @@ public class Event
     public string ExternalId { get; set; } = string.Empty;
     [Required, MaxLength(250)] public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
-    public string Category { get; set; } = "Наука";
+    public string Category { get; set; } = string.Empty;
     public DateTime EventDate { get; set; } = DateTime.UtcNow;
     public string Location { get; set; } = "ДГТУ, пл. Гагарина, 1";
     public string ImageUrl { get; set; } = "/images/events/dstu-banner.svg";
+    [MaxLength(1500)] public string VideoUrl { get; set; } = string.Empty;
     public string SourceUrl { get; set; } = string.Empty;
     public bool IsFeatured { get; set; }
     public bool IsTop { get; set; }
@@ -30,6 +31,7 @@ public class EventFavorite
     [MaxLength(150)] public string DateText { get; set; } = string.Empty;
     [MaxLength(1500)] public string Url { get; set; } = string.Empty;
     [MaxLength(1500)] public string ImageUrl { get; set; } = string.Empty;
+    [MaxLength(1500)] public string VideoUrl { get; set; } = string.Empty;
     [MaxLength(500)] public string Location { get; set; } = string.Empty;
     public bool IsTop { get; set; }
     public DateTime AddedAt { get; set; } = DateTime.UtcNow;

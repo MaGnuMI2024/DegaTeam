@@ -157,7 +157,7 @@
                     .Take(20).ToListAsync();
             else _teams = [];
 
-            var allEvents = await NewsService.GetUpcomingEventsAsync();
+            var allEvents = await NewsService.GetLocalEventsAsync();
             var events = allEvents.Where(n => n.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 (n.Body ?? "").Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 n.Location.Contains(term, StringComparison.OrdinalIgnoreCase)).Take(20).ToList();

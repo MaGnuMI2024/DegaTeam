@@ -23,7 +23,7 @@
     '.public-profile-card',
     '.editorial-panel'
   ].join(',');
-  const tiltSelector = '.home-event-card,.home-news-feature,.team-card,.afisha-card';
+  const tiltSelector = '.home-event-card,.home-news-feature,.team-card,.afisha-card,.event-feed-post';
   const hotspotSelector = '.news-card,.dega-card,.team-feature-card,.side-widget';
 
   let pointerFrame = 0;
@@ -52,8 +52,33 @@
     }, { threshold: 0.12, rootMargin: '0px 0px -28px 0px' })
     : null;
 
+  const mobileVideoQuery = window.matchMedia ? window.matchMedia('(max-width: 820px)') : null;
+  const prepareFallbackVideos = function (root) {
+    if (!root || reduced || !mobileVideoQuery || !mobileVideoQuery.matches) return;
+    const videos = [];
+    if (root.matches && root.matches('.event-feed-fallback-video')) videos.push(root);
+    if (root.querySelectorAll) root.querySelectorAll('.event-feed-fallback-video').forEach(video => videos.push(video));
+    videos.forEach(video => {
+      if (video.dataset.fallbackLoaded === 'true') return;
+      const source = video.dataset.fallbackSrc;
+      if (!source) return;
+      video.dataset.fallbackLoaded = 'true';
+      video.src = source;
+      video.addEventListener('error', function () {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        video.dataset.fallbackLoaded = 'false';
+      }, { once: true });
+      video.load();
+      const playback = video.play();
+      if (playback && typeof playback.catch === 'function') playback.catch(() => {});
+    });
+  };
+
   const prepare = function (root, restartReveals) {
     if (!root || root.nodeType !== 1) return;
+    prepareFallbackVideos(root);
 
     const revealNodes = [];
     if (root.matches(revealSelector)) revealNodes.push(root);
@@ -116,6 +141,19 @@
   };
 
   prepare(document.body);
+  if (mobileVideoQuery) {
+    const onViewportChange = function () {
+      if (mobileVideoQuery.matches) prepareFallbackVideos(document.body);
+      else document.querySelectorAll('.event-feed-fallback-video').forEach(video => {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        video.dataset.fallbackLoaded = 'false';
+      });
+    };
+    if (typeof mobileVideoQuery.addEventListener === 'function') mobileVideoQuery.addEventListener('change', onViewportChange);
+    else if (typeof mobileVideoQuery.addListener === 'function') mobileVideoQuery.addListener(onViewportChange);
+  }
   const onEnhancedLoad = function () {
     document.documentElement.classList.add('motion-enabled');
     prepare(document.body, true);

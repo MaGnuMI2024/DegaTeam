@@ -212,6 +212,42 @@
             </div>
             <ProfileContacts Profile="_profile" CanSeeContacts="@(!_isDemo)" IsDemo="_isDemo" />
         </section>
+        @if (!_isDemo && !string.IsNullOrWhiteSpace(_userId))
+        {
+            <section class="editorial-panel moderator-application-panel">
+                <div class="panel-title-row"><div><span class="section-index">ВОЗМОЖНОСТИ СООБЩЕСТВА</span><h2>Стать модератором</h2></div></div>
+                @if (_isModerator)
+                {
+                    <div class="notice-line">У тебя уже есть статус модератора.</div>
+                }
+                else if (_moderatorApplication is not null)
+                {
+                    <div class="moderator-application-status">
+                        <strong>Статус: @ModeratorApplicationStatusLabel(_moderatorApplication.Status)</strong>
+                        <p>Дата отправки: @_moderatorApplication.SubmittedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</p>
+                        @if (!string.IsNullOrWhiteSpace(_moderatorApplication.AdminComment)) { <p>Комментарий администратора: @_moderatorApplication.AdminComment</p> }
+                    </div>
+                }
+                @if (!_isModerator && (_moderatorApplication is null || _moderatorApplication.Status == ModeratorApplicationStatus.Rejected))
+                {
+                    <p>Расскажи о своём опыте, навыках и мотивации. Заявка будет рассмотрена администратором.</p>
+                    <div class="moderator-application-form">
+                        <label>ФИО<input class="editorial-input" @bind="_moderatorFullName" minlength="5" maxlength="120" required /></label>
+                        <label>Группа<input class="editorial-input" @bind="_moderatorGroup" maxlength="40" required /></label>
+                        <label>Факультет / институт
+                            <select class="editorial-select" @bind="_moderatorFaculty" required>
+                                <option value="">Выбери факультет / институт</option>
+                                @foreach (var faculty in DstuFacultyCatalog.Options) { <option value="@faculty">@faculty</option> }
+                            </select>
+                        </label>
+                        <label>Резюме<textarea class="editorial-textarea" rows="7" minlength="100" maxlength="8000" required @bind="_moderatorResume" placeholder="Опыт, навыки, мотивация и почему хочешь стать модератором"></textarea></label>
+                        <small>От 100 до 8000 символов. Все поля обязательны.</small>
+                        <button type="button" class="button-dark" disabled="@_sendingModeratorApplication" @onclick="SubmitModeratorApplicationAsync">@( _sendingModeratorApplication ? "Отправляем…" : "Отправить заявку")</button>
+                    </div>
+                }
+                @if (!string.IsNullOrWhiteSpace(_moderatorApplicationMessage)) { <p class="form-validation-message" role="status">@_moderatorApplicationMessage</p> }
+            </section>
+        }
         <section class="editorial-panel profile-favorites">
             <div class="panel-title-row">
                 <div><span class="section-index">ТВОЯ АФИША</span><h2>Избранные мероприятия</h2></div>
@@ -293,6 +329,14 @@
     private string _userId = "";
     private string _userEmail = "";
     private string _statusText = "";
+    private ModeratorApplication? _moderatorApplication;
+    private string _moderatorFullName = "";
+    private string _moderatorGroup = "";
+    private string _moderatorFaculty = "";
+    private string _moderatorResume = "";
+    private string _moderatorApplicationMessage = "";
+    private bool _sendingModeratorApplication;
+    private bool _isModerator;
     private string CurrentAvatarUrl => string.IsNullOrWhiteSpace(_profile.AvatarUrl) ? "/images/avatars/default.svg" : _profile.AvatarUrl;
     private string CourseLabel => _profile.Course switch { 5 => "Магистратура", 6 => "Аспирантура", _ => $"{_profile.Course} курс" };
     private List<string> LegacySkills => _selectedSkills.Where(skill => !ProfileSkillCatalog.IsCatalogSkill(skill)).OrderBy(skill => skill).ToList();
@@ -326,6 +370,12 @@
         var user = await Db.Users.Include(u => u.Profile).FirstOrDefaultAsync(u => u.Email == _userEmail);
         if (user is null) return;
         _userId = user.Id;
+        _isModerator = state.User.IsInRole("Moderator");
+        _moderatorFullName = user.Profile?.FullName ?? "";
+        _moderatorApplication = await Db.ModeratorApplications
+            .Where(item => item.UserId == _userId)
+            .OrderByDescending(item => item.SubmittedAt)
+            .FirstOrDefaultAsync();
         if (user.Profile is null)
         {
             user.Profile = new UserProfile { UserId = user.Id, FullName = user.UserName?.Split('@')[0] ?? "Студент ДГТУ", AvatarUrl = "/images/avatars/default.svg", University = "ДГТУ", Faculty = "", Course = 1, SkillsJson = "[]", Bio = "" };
@@ -338,6 +388,8 @@
             .Where(favorite => favorite.UserId == _userId)
             .OrderByDescending(favorite => favorite.AddedAt)
             .ToListAsync();
+        foreach (var favorite in _eventFavorites)
+            favorite.Category = NormalizeFavoriteEventType(favorite.Category, favorite.Title);
     }
 
     private async Task RestoreDemoProfileAsync()
@@ -384,6 +436,87 @@
         {
             _statusText = "Не удалось прочитать демо-профиль. Его можно заполнить заново.";
         }
+    }
+
+    private static string NormalizeFavoriteEventType(string? category, string? title)
+    {
+        var source = (category ?? string.Empty).ToLowerInvariant().Replace('ё', 'е');
+        if (source.Contains("факультет") || source.Contains("институт") || source.Contains("кафедр") || source.Contains("направлен"))
+            source = string.Empty;
+        var text = $"{source} {title}".ToLowerInvariant().Replace('ё', 'е');
+        if (text.Contains("хакатон")) return "Хакатон";
+        if (text.Contains("олимпиад")) return "Олимпиада";
+        if (text.Contains("конференц")) return "Конференция";
+        if (text.Contains("встреч")) return "Встреча";
+        if (text.Contains("акци") || text.Contains("субботник") || text.Contains("донор")) return "Акция";
+        if (text.Contains("спорт") || text.Contains("соревнован") || text.Contains("турнир")) return "Спорт";
+        if (text.Contains("культур") || text.Contains("концерт") || text.Contains("выстав") || text.Contains("театр")) return "Культура";
+        if (text.Contains("наук") || text.Contains("научн") || text.Contains("исследован")) return "Наука";
+        return string.Empty;
+    }
+
+    private static string ModeratorApplicationStatusLabel(ModeratorApplicationStatus status) => status switch
+    {
+        ModeratorApplicationStatus.Pending => "На рассмотрении",
+        ModeratorApplicationStatus.Accepted => "Принята",
+        ModeratorApplicationStatus.Rejected => "Отклонена",
+        _ => "Неизвестно"
+    };
+
+    private async Task SubmitModeratorApplicationAsync()
+    {
+        _moderatorApplicationMessage = "";
+        if (_sendingModeratorApplication || string.IsNullOrWhiteSpace(_userId)) return;
+        if (string.IsNullOrWhiteSpace(_moderatorFullName) || _moderatorFullName.Trim().Length < 5 ||
+            string.IsNullOrWhiteSpace(_moderatorGroup) || string.IsNullOrWhiteSpace(_moderatorFaculty) ||
+            !DstuFacultyCatalog.Options.Contains(_moderatorFaculty) ||
+            string.IsNullOrWhiteSpace(_moderatorResume) || _moderatorResume.Trim().Length < 100)
+        {
+            _moderatorApplicationMessage = "Заполни все поля. Резюме должно содержать не менее 100 символов.";
+            return;
+        }
+        if (_moderatorFullName.Length > 120 || _moderatorGroup.Length > 40 || _moderatorResume.Length > 8000)
+        {
+            _moderatorApplicationMessage = "Превышена допустимая длина одного из полей.";
+            return;
+        }
+
+        _sendingModeratorApplication = true;
+        try
+        {
+            var pendingExists = await Db.ModeratorApplications.AnyAsync(item =>
+                item.UserId == _userId && item.Status == ModeratorApplicationStatus.Pending);
+            if (pendingExists)
+            {
+                _moderatorApplicationMessage = "У тебя уже есть заявка на рассмотрении.";
+                return;
+            }
+
+            var application = new ModeratorApplication
+            {
+                UserId = _userId,
+                FullName = _moderatorFullName.Trim(),
+                GroupName = _moderatorGroup.Trim(),
+                Faculty = _moderatorFaculty,
+                Resume = _moderatorResume.Trim(),
+                SubmittedAt = DateTime.UtcNow
+            };
+            Db.ModeratorApplications.Add(application);
+            await Db.SaveChangesAsync();
+            _moderatorApplication = application;
+            _moderatorApplicationMessage = "Заявка отправлена и находится на рассмотрении.";
+        }
+        catch (DbUpdateException)
+        {
+            foreach (var entry in Db.ChangeTracker.Entries<ModeratorApplication>().Where(entry => entry.State == EntityState.Added).ToList())
+                entry.State = EntityState.Detached;
+            _moderatorApplication = await Db.ModeratorApplications.AsNoTracking()
+                .Where(item => item.UserId == _userId)
+                .OrderByDescending(item => item.SubmittedAt)
+                .FirstOrDefaultAsync();
+            _moderatorApplicationMessage = "Активная заявка уже существует или не удалось сохранить данные. Обнови страницу и проверь статус.";
+        }
+        finally { _sendingModeratorApplication = false; }
     }
 
     private async Task RemoveFavoriteAsync(EventFavorite favorite)

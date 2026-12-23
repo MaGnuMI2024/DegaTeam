@@ -5,8 +5,6 @@ using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Text.RegularExpressions;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using AngleSharp;
 using AngleSharp.Dom;
@@ -29,7 +27,8 @@ public record DstuNewsItem(
     DateTime? ParsedDate = null,
     string Body = "",
     string? AdminKey = null,
-    bool IsManual = false)
+    bool IsManual = false,
+    string VideoUrl = "")
 {
     private const string DefaultEventImagePath = "/images/events/dstu-banner.svg";
 
@@ -58,7 +57,7 @@ public interface IDstuNewsService
         int page = 1,
         string? categoryFilter = null);
 
-    Task<List<DstuNewsItem>> GetUpcomingEventsAsync(
+    Task<List<DstuNewsItem>> GetLocalEventsAsync(
         string? categoryFilter = null,
         string? locationFilter = null);
 
@@ -69,7 +68,6 @@ public class DstuNewsService : IDstuNewsService
 {
     private const string BaseUrl = "https://news.donstu.ru/";
     private const string NewsUrl = BaseUrl + "news/";
-    private const string EventCalendarApiUrl = "https://lk.donstu.ru/api/EventCalendar/EventListForCalendar";
 
     private readonly HttpClient _httpClient;
     private readonly IMemoryCache? _cache;
@@ -236,206 +234,14 @@ public class DstuNewsService : IDstuNewsService
         return result;
     }
 
-    public async Task<List<DstuNewsItem>> GetUpcomingEventsAsync(
+    public async Task<List<DstuNewsItem>> GetLocalEventsAsync(
         string? categoryFilter = null,
         string? locationFilter = null)
     {
-        const string cacheKey = "dstu-events:all";
+        // The public university calendar is no longer imported. The events feed is
+        // populated exclusively by events created and approved inside DEGA.TEAM.
         var manualEvents = await GetManualEventsAsync();
-        if (_cache?.TryGetValue(cacheKey, out List<DstuNewsItem>? cached) == true &&
-            cached is not null)
-        {
-            return await FilterAndSortEventsAsync(
-                MergeManualEvents(cached, manualEvents),
-                categoryFilter,
-                locationFilter);
-        }
-
-        var events = new List<DstuNewsItem>();
-        var calendarLoaded = false;
-
-        try
-        {
-            events = await GetCalendarEventsAsync();
-            calendarLoaded = true;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or JsonException)
-        {
-            _logger?.LogWarning(ex, "Could not load events from the DGTU calendar API; trying the legacy event page");
-            if (_cache?.TryGetValue(cacheKey, out List<DstuNewsItem>? stale) == true && stale is not null)
-                events = stale;
-            else
-            {
-                try
-                {
-                    events = await GetScrapedUpcomingEventsAsync();
-                }
-                catch (Exception fallbackException) when (
-                    fallbackException is HttpRequestException or TaskCanceledException or IOException)
-                {
-                    _logger?.LogWarning(fallbackException, "Could not load events from the legacy DGTU event page");
-                    if (manualEvents.Count == 0)
-                        throw new HttpRequestException("Could not load events from the DGTU calendar API or event page.", fallbackException);
-                }
-            }
-        }
-
-        if (calendarLoaded || events.Count > 0)
-            _cache?.Set(cacheKey, events, TimeSpan.FromMinutes(10));
-        return await FilterAndSortEventsAsync(
-            MergeManualEvents(events, manualEvents),
-            categoryFilter,
-            locationFilter);
-    }
-
-    private async Task<List<DstuNewsItem>> GetCalendarEventsAsync()
-    {
-        var dateFrom = DateOnly.FromDateTime(DateTime.Today);
-        var dateTo = dateFrom.AddDays(90);
-        var url = $"{EventCalendarApiUrl}?dateFrom={dateFrom:yyyy-MM-dd}&dateTo={dateTo:yyyy-MM-dd}";
-
-        using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-        response.EnsureSuccessStatusCode();
-        var json = await response.Content.ReadAsStringAsync();
-        var payload = JsonSerializer.Deserialize<EventCalendarResponse>(json);
-        if (payload?.Data is null)
-            throw new JsonException("The DGTU event calendar response does not contain a data array.");
-
-        return payload.Data
-            .Where(item => item is not null && IsPublishedCalendarEvent(item))
-            .Select(MapCalendarEvent)
-            .Where(item => item is not null)
-            .Select(item => item!)
-            .ToList();
-    }
-
-    private async Task<List<DstuNewsItem>> GetScrapedUpcomingEventsAsync()
-    {
-        var html = await GetHtmlWithRetryAsync($"{BaseUrl}events/");
-        var context = BrowsingContext.New(Configuration.Default);
-        var document = await context.OpenAsync(req => req.Content(html));
-        var allImages = document.QuerySelectorAll("img").ToList();
-        var events = new List<DstuNewsItem>();
-
-        foreach (var h4 in document.QuerySelectorAll("h4"))
-        {
-            var title = h4.TextContent.Trim();
-            if (title.Length < 10 || title == "Тип события" || title == "Место проведения")
-                continue;
-
-            var card = FindCardContainer(h4, "/events/")
-                       ?? h4.Closest("article, .event-item, .event-card, .news-item, .card, .item")
-                       ?? h4.ParentElement?.ParentElement?.ParentElement
-                       ?? h4.ParentElement?.ParentElement
-                       ?? h4.ParentElement;
-            var linkEl = h4.Closest("a") ?? card?.QuerySelector("a");
-            var href = linkEl?.GetAttribute("href") ?? "/events/";
-            var fullUrl = href.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                ? href
-                : new Uri(new Uri(BaseUrl), href).ToString();
-            var matchedImg = card?.QuerySelector("img") ?? allImages.FirstOrDefault(i =>
-                string.Equals(i.GetAttribute("alt")?.Trim(), title, StringComparison.OrdinalIgnoreCase));
-            var rawSrc = ExtractImageSource(matchedImg) ?? ExtractRawImageSrc(card);
-            var blockText = card?.TextContent ?? title;
-            if (IsApplicantContent(title, blockText))
-                continue;
-
-            var location = ExtractLocation(blockText);
-            var dateText = ExtractEventDateRange(blockText);
-            if (events.All(item => item.Title != title))
-            {
-                events.Add(new DstuNewsItem(
-                    title,
-                    DetectEventType(blockText),
-                    dateText,
-                    fullUrl,
-                    ToProxyUrl(rawSrc, BaseUrl),
-                    location,
-                    ParseRussianDate(dateText),
-                    $"{location} • {dateText}"));
-            }
-        }
-
-        return events;
-    }
-
-    private static bool IsPublishedCalendarEvent(EventCalendarApiEvent item) =>
-        item.EventId > 0 &&
-        (item.StatusId == 3 ||
-         string.Equals(item.Status?.Trim(), "Опубликовано", StringComparison.OrdinalIgnoreCase));
-
-    private static DstuNewsItem? MapCalendarEvent(EventCalendarApiEvent item)
-    {
-        var title = NormalizeTitle(item.Name ?? string.Empty);
-        if (string.IsNullOrWhiteSpace(title) ||
-            !DateTime.TryParse(item.DateStart, CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
-            return null;
-
-        DateTime? end = DateTime.TryParse(item.DateEnd, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedEnd)
-            ? parsedEnd
-            : null;
-        var dateText = FormatCalendarEventDate(start, end);
-        var location = NormalizeTitle(item.Place ?? string.Empty);
-        if (string.IsNullOrWhiteSpace(location))
-            location = "Место уточняется";
-
-        return new DstuNewsItem(
-            title,
-            NormalizeTitle(item.TypeEvent ?? string.Empty) is { Length: > 0 } category ? category : "Мероприятия ДГТУ",
-            dateText,
-            $"https://lk.donstu.ru/WebApp/#/EventsCalendar/Common/EventView/{item.EventId}",
-            "/images/events/dstu-banner.svg",
-            location,
-            start,
-            NormalizeTitle(item.Description ?? string.Empty),
-            $"lk-event:{item.EventId}");
-    }
-
-    private static string FormatCalendarEventDate(DateTime start, DateTime? end)
-    {
-        var culture = CultureInfo.GetCultureInfo("ru-RU");
-        var startDate = start.ToString("d MMMM yyyy", culture);
-        if (end is not DateTime endDate)
-            return $"{startDate}, {start:HH:mm}";
-        if (endDate.Date == start.Date)
-            return $"{startDate}, {start:HH:mm}–{endDate:HH:mm}";
-        return $"{startDate}, {start:HH:mm} — {endDate.ToString("d MMMM yyyy", culture)}, {endDate:HH:mm}";
-    }
-
-    private sealed class EventCalendarResponse
-    {
-        [JsonPropertyName("data")]
-        public List<EventCalendarApiEvent>? Data { get; set; }
-    }
-
-    private sealed class EventCalendarApiEvent
-    {
-        [JsonPropertyName("eventID")]
-        public long EventId { get; set; }
-
-        [JsonPropertyName("name")]
-        public string? Name { get; set; }
-
-        [JsonPropertyName("description")]
-        public string? Description { get; set; }
-
-        [JsonPropertyName("place")]
-        public string? Place { get; set; }
-
-        [JsonPropertyName("dateStart")]
-        public string? DateStart { get; set; }
-
-        [JsonPropertyName("dateEnd")]
-        public string? DateEnd { get; set; }
-
-        [JsonPropertyName("typeEvent")]
-        public string? TypeEvent { get; set; }
-
-        [JsonPropertyName("statusID")]
-        public int? StatusId { get; set; }
-
-        [JsonPropertyName("status")]
-        public string? Status { get; set; }
+        return await FilterAndSortEventsAsync(manualEvents, categoryFilter, locationFilter);
     }
 
     private async Task<List<DstuNewsItem>> FilterAndSortEventsAsync(
@@ -456,6 +262,9 @@ public class DstuNewsService : IDstuNewsService
             .ToList();
     }
 
+    private static string NormalizeDeduplicationText(string? value) =>
+        Regex.Replace((value ?? string.Empty).Replace('ё', 'е').Replace('Ё', 'Е'), @"[^\p{L}\p{N}]+", " ").Trim().ToUpperInvariant();
+
     private async Task<List<DstuNewsItem>> GetManualEventsAsync()
     {
         if (_dbContextFactory is null)
@@ -471,7 +280,7 @@ public class DstuNewsService : IDstuNewsService
             var localDate = DateTime.SpecifyKind(item.EventDate, DateTimeKind.Utc).ToLocalTime();
             return new DstuNewsItem(
                 item.Title,
-                item.Category,
+                DetectEventType(item.Category, item.Title),
                 localDate.ToString("d MMMM yyyy", CultureInfo.GetCultureInfo("ru-RU")),
                 item.SourceUrl,
                 item.ImageUrl,
@@ -479,7 +288,8 @@ public class DstuNewsService : IDstuNewsService
                 localDate,
                 item.Description,
                 item.ExternalId,
-                true)
+                true,
+                item.VideoUrl)
             {
                 IsTop = item.IsTop
             };
@@ -510,7 +320,7 @@ public class DstuNewsService : IDstuNewsService
             result.Add(item with
             {
                 Title = itemOverride.Title,
-                Category = itemOverride.Category,
+                Category = DetectEventType(itemOverride.Category, itemOverride.Title),
                 DateText = itemOverride.DateText,
                 Location = itemOverride.Location,
                 Body = itemOverride.Body,
@@ -523,27 +333,13 @@ public class DstuNewsService : IDstuNewsService
         return result;
     }
 
-    private static List<DstuNewsItem> MergeManualEvents(
-        List<DstuNewsItem> feedEvents,
-        List<DstuNewsItem> manualEvents)
-    {
-        var merged = feedEvents.ToList();
-        foreach (var manualEvent in manualEvents)
-        {
-            merged.RemoveAll(item => item.Title.Equals(manualEvent.Title, StringComparison.OrdinalIgnoreCase));
-            merged.Add(manualEvent);
-        }
-
-        return merged;
-    }
-
     public async Task<List<DstuNewsItem>> SearchAllAsync(string query)
     {
         if (string.IsNullOrWhiteSpace(query))
             return new List<DstuNewsItem>();
 
         var newsTask = GetNewsPageAsync(1);
-        var eventsTask = GetUpcomingEventsAsync();
+        var eventsTask = GetLocalEventsAsync();
 
         await Task.WhenAll(newsTask, eventsTask);
 
@@ -554,7 +350,7 @@ public class DstuNewsService : IDstuNewsService
                 item.Category.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 item.Location.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 item.Body.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .DistinctBy(item => item.Title)
+            .DistinctBy(item => $"{NormalizeDeduplicationText(item.Title)}|{item.ParsedDate?.ToString("yyyyMMddHHmm") ?? item.DateText}|{NormalizeDeduplicationText(item.Location)}")
             .ToList();
     }
 
@@ -677,63 +473,6 @@ public class DstuNewsService : IDstuNewsService
         return $"/api/img?url={Uri.EscapeDataString(fullUrl)}";
     }
 
-    private static string ExtractLocation(string text)
-    {
-        if (text.Contains("Корпус 24"))
-            return "Корпус 24, ул. Петровская, 49";
-
-        if (text.Contains("Главный корпус"))
-            return "Главный корпус";
-
-        if (text.Contains("Конгресс-Холл"))
-            return "Конгресс-Холл ДГТУ";
-
-        if (text.Contains("манеж", StringComparison.OrdinalIgnoreCase))
-            return "Легкоатлетический манеж";
-
-        if (text.Contains("Радуга"))
-            return "СОСК «Радуга»";
-
-        if (text.Contains("Онлайн"))
-            return "Дистанционная площадка";
-
-        return "г. Ростов-на-Дону, пл. Гагарина, 1";
-    }
-
-    private static string ExtractEventDateRange(string text)
-    {
-        var textual = Regex.Match(text, @"(до\s+)?\d{1,2}\s+[а-яё]+(\s*-\s*\d{1,2}\s+[а-яё]+)?\s+20\d{2}", RegexOptions.IgnoreCase);
-        if (textual.Success) return textual.Value.Trim();
-        var numeric = Regex.Match(text, @"\b\d{1,2}[./]\d{1,2}[./]20\d{2}\b");
-        return numeric.Success ? numeric.Value : "Дата уточняется";
-    }
-
-    private static DateTime? ParseRussianDate(string text)
-    {
-        var months = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["января"] = 1, ["февраля"] = 2, ["марта"] = 3, ["апреля"] = 4,
-            ["мая"] = 5, ["июня"] = 6, ["июля"] = 7, ["августа"] = 8,
-            ["сентября"] = 9, ["октября"] = 10, ["ноября"] = 11, ["декабря"] = 12
-        };
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        var numeric = Regex.Match(text, @"\b(\d{1,2})[./](\d{1,2})[./](20\d{2})\b");
-        if (numeric.Success && DateTime.TryParseExact(numeric.Value, ["d.M.yyyy", "dd.MM.yyyy", "d/M/yyyy", "dd/MM/yyyy"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var numericDate)) return numericDate;
-        var match = Regex.Match(text, @"(\d{1,2})\s+([а-яё]+)", RegexOptions.IgnoreCase);
-        if (!match.Success || !int.TryParse(match.Groups[1].Value, out var day) ||
-            !months.TryGetValue(match.Groups[2].Value, out var month)) return null;
-        var yearMatch = Regex.Match(text, @"20\d{2}");
-        var year = yearMatch.Success ? int.Parse(yearMatch.Value) : DateTime.Today.Year;
-        try
-        {
-            var parsed = new DateTime(year, month, day);
-            // Если год не указан, не переносим декабрьские события в прошлое на январе.
-            if (!yearMatch.Success && parsed < DateTime.Today.AddMonths(-1)) parsed = parsed.AddYears(1);
-            return parsed;
-        }
-        catch (ArgumentOutOfRangeException) { return null; }
-    }
-
     private static string ExtractDate(string text)
     {
         var match = Regex.Match(
@@ -775,18 +514,22 @@ public class DstuNewsService : IDstuNewsService
             || text.Contains("поступающим", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string DetectEventType(string rawText)
+    private static string DetectEventType(string sourceType, string content)
     {
-        if (rawText.Contains("Конкурс") ||
-            rawText.Contains("олимпиад", StringComparison.OrdinalIgnoreCase))
-            return "Конкурс";
-
-        if (rawText.Contains("Соревнование"))
-            return "Соревнование";
-
-        if (rawText.Contains("Объявления"))
-            return "Объявления";
-
-        return "Афиша";
+        var normalizedSource = (sourceType ?? string.Empty).ToLowerInvariant().Replace('ё', 'е');
+        if (normalizedSource.Contains("факультет") || normalizedSource.Contains("институт") ||
+            normalizedSource.Contains("кафедр") || normalizedSource.Contains("направлен"))
+            normalizedSource = string.Empty;
+        var text = $"{normalizedSource} {content}".ToLowerInvariant().Replace('ё', 'е');
+        if (text.Contains("хакатон")) return "Хакатон";
+        if (text.Contains("олимпиад")) return "Олимпиада";
+        if (text.Contains("конференц")) return "Конференция";
+        if (text.Contains("встреч")) return "Встреча";
+        if (text.Contains("акци") || text.Contains("субботник") || text.Contains("донор")) return "Акция";
+        if (text.Contains("спорт") || text.Contains("соревнован") || text.Contains("турнир")) return "Спорт";
+        if (text.Contains("культур") || text.Contains("концерт") || text.Contains("выстав") || text.Contains("театр")) return "Культура";
+        if (text.Contains("наук") || text.Contains("научн") || text.Contains("исследован")) return "Наука";
+        if (text.Contains("фестивал")) return "Фестиваль";
+        return string.Empty;
     }
 }

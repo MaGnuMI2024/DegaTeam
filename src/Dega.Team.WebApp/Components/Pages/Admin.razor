@@ -11,11 +11,12 @@
 @using Dega.Team.WebApp.Services
 @inject ApplicationDbContext Db
 @inject UserManager<ApplicationUser> UserManager
+@inject RoleManager<IdentityRole> RoleManager
 @inject StudentVerificationService VerificationService
 @inject ILogger<Admin> Logger
 @inject IDstuNewsService NewsService
 @inject IJSRuntime JS
-@inject IWebHostEnvironment Environment
+@inject EventMediaStorage MediaStorage
 @rendermode InteractiveServer
 
 <div class="admin-page">
@@ -26,6 +27,8 @@
 
     @if (!string.IsNullOrWhiteSpace(_statusMessage)) { <div class="notice-line"><span>@_statusMessage</span><button @onclick="() => _statusMessage = string.Empty">×</button></div> }
 
+    <EventSubmissionAdminPanel />
+    <ModeratorManagementPanel />
     <MovementModerationPanel />
 
     <section class="admin-stats-grid">
@@ -287,7 +290,10 @@
                             <ValidationMessage For="@(() => _mappedEventEditForm.Title)" />
                         </label>
                         <label>Категория
-                            <InputText class="editorial-input" maxlength="80" @bind-Value="_mappedEventEditForm.Category" />
+                            <InputSelect class="editorial-select" @bind-Value="_mappedEventEditForm.Category">
+                                <option value="">Не указан</option>
+                                @foreach (var eventType in StandardEventTypes) { <option value="@eventType">@eventType</option> }
+                            </InputSelect>
                             <ValidationMessage For="@(() => _mappedEventEditForm.Category)" />
                         </label>
                         <label>Дата и время
@@ -330,12 +336,16 @@
                     @foreach (var user in _allUsers)
                     {
                         var name = user.Profile?.FullName ?? user.Email;
-                        <a class="admin-user-card" href="@($"/profile/{user.Id}")">
+                        <div class="admin-user-card">
                             <img src="@(string.IsNullOrWhiteSpace(user.Profile?.AvatarUrl) ? "/images/avatars/default.svg" : user.Profile.AvatarUrl)" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="" />
-                            <span><strong>@name</strong><small>@user.Email</small></span>
-                            <span class="admin-status @(user.IsBanned ? "status-danger" : "status-success")">@(user.IsBanned ? "Заблокирован" : "Активен")</span>
+                            <a href="@($"/profile/{user.Id}")" class="admin-user-card-link"><strong>@name</strong><small>@user.Email</small></a>
+                            <span class="admin-user-badges">
+                                <span class="admin-status @(user.IsBanned ? "status-danger" : "status-success")">@(user.IsBanned ? "Заблокирован" : "Активен")</span>
+                                @if (_moderatorIds.Contains(user.Id)) { <span class="admin-status status-success">Модератор</span> }
+                            </span>
+                            <button type="button" class="button-outline admin-moderator-toggle" @onclick="() => ToggleModeratorAsync(user)">@(_moderatorIds.Contains(user.Id) ? "Снять статус" : "Назначить модератором")</button>
                             <b>↗</b>
-                        </a>
+                        </div>
                     }
                 </div>
             </section>
@@ -385,7 +395,10 @@
                     <ValidationMessage For="@(() => _manualEventForm.Title)" />
                 </label>
                 <label>Категория
-                    <InputText class="editorial-input" placeholder="Например: Конференция, Конкурс, Афиша" @bind-Value="_manualEventForm.Category" />
+                    <InputSelect class="editorial-select" @bind-Value="_manualEventForm.Category">
+                                <option value="">Выбери тип мероприятия</option>
+                                @foreach (var eventType in StandardEventTypes) { <option value="@eventType">@eventType</option> }
+                            </InputSelect>
                     <ValidationMessage For="@(() => _manualEventForm.Category)" />
                 </label>
                 <label>Дата и время
@@ -409,6 +422,12 @@
                     <small>PNG, JPEG или WebP, до 5 МБ.</small>
                     @if (_manualEventImageFile is not null) { <small>Выбрано: @_manualEventImageFile.Name</small> }
                     @if (!string.IsNullOrWhiteSpace(_manualEventImageError)) { <small class="validation-message">@_manualEventImageError</small> }
+                </label>
+                <label>Загрузить видео (необязательно)
+                    <InputFile @key="_manualVideoInputKey" class="editorial-input" accept="video/mp4,video/webm" OnChange="OnManualEventVideoChangeAsync" />
+                    <small>MP4 или WebM, до 100 МБ. Видео будет воспроизводиться без звука и по кругу.</small>
+                    @if (_manualEventVideoFile is not null) { <small>Выбрано: @_manualEventVideoFile.Name</small> }
+                    @if (!string.IsNullOrWhiteSpace(_manualEventVideoError)) { <small class="validation-message">@_manualEventVideoError</small> }
                 </label>
                 <label>Ссылка на источник (необязательно)
                     <InputText class="editorial-input" type="url" placeholder="https://..." @bind-Value="_manualEventForm.SourceUrl" />
@@ -446,6 +465,9 @@
 
 @code {
     private const long MaxManualImageBytes = 5 * 1024 * 1024;
+    private const long MaxManualVideoBytes = 100 * 1024 * 1024;
+    private static readonly string[] StandardEventTypes =
+        ["Наука", "Конференция", "Встреча", "Хакатон", "Олимпиада", "Акция", "Спорт", "Культура", "Фестиваль"];
 
     [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
     private string _adminEmail = "";
@@ -465,6 +487,7 @@
     private List<Team> _adminTeams = [];
     private ApplicationUser? _foundUser;
     private List<ApplicationUser> _allUsers = [];
+    private HashSet<string> _moderatorIds = new(StringComparer.Ordinal);
     private Dictionary<string, UserProfile> _adminMemberProfiles = [];
     private Team? _selectedAdminTeam;
     private bool _showUsersModal;
@@ -477,6 +500,10 @@
     private DstuNewsItem? _editingMappedEvent;
     private MappedEventEditForm _mappedEventEditForm = new();
     private IBrowserFile? _manualEventImageFile;
+    private IBrowserFile? _manualEventVideoFile;
+    private string? _manualEventVideoExtension;
+    private string _manualEventVideoError = "";
+    private int _manualVideoInputKey;
     private string? _manualEventImageExtension;
     private string _manualEventImageError = "";
     private bool _savingManualEvent;
@@ -511,7 +538,7 @@
 
         [Required(ErrorMessage = "Укажи категорию.")]
         [StringLength(80, ErrorMessage = "Категория не должна превышать 80 символов.")]
-        public string Category { get; set; } = "Афиша";
+        public string Category { get; set; } = string.Empty;
 
         [Required(ErrorMessage = "Укажи дату и время.")]
         public DateTime? EventDate { get; set; } = DateTime.Today.AddDays(1).AddHours(12);
@@ -534,7 +561,6 @@
         [StringLength(250, ErrorMessage = "Название не должно превышать 250 символов.")]
         public string Title { get; set; } = string.Empty;
 
-        [Required(ErrorMessage = "Укажи категорию.")]
         [StringLength(80, ErrorMessage = "Категория не должна превышать 80 символов.")]
         public string Category { get; set; } = string.Empty;
 
@@ -569,7 +595,7 @@
     {
         if (AuthStateTask is not null) _adminEmail = (await AuthStateTask).User.Identity?.Name ?? "";
         await LoadDashboardAsync();
-        try { _events = await NewsService.GetUpcomingEventsAsync(); }
+        try { _events = await NewsService.GetLocalEventsAsync(); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
         {
             _events = [];
@@ -591,6 +617,8 @@
         if (deletedEventKeys.Count > 0)
             query = query.Where(item => !deletedEventKeys.Contains(item.ExternalId));
         _manualEvents = await query.OrderByDescending(item => item.EventDate).ToListAsync();
+        foreach (var manualEvent in _manualEvents)
+            manualEvent.Category = NormalizeAdminEventType(manualEvent.Category, manualEvent.Title);
     }
 
     private static string GetMappedEventKey(DstuNewsItem item) => item.AdminKey ?? item.Url;
@@ -605,7 +633,7 @@
         _mappedEventEditForm = new MappedEventEditForm
         {
             Title = item.Title,
-            Category = item.Category,
+            Category = StandardEventTypes.Contains(item.Category, StringComparer.Ordinal) ? item.Category : string.Empty,
             DateText = item.DateText,
             EventDate = eventDate,
             Location = item.Location,
@@ -635,17 +663,6 @@
             }
 
             var title = _mappedEventEditForm.Title.Trim();
-            if (_events.Any(other =>
-                    GetMappedEventKey(other) != eventKey &&
-                    other.Title.Equals(title, StringComparison.OrdinalIgnoreCase)) ||
-                await Db.Events.AnyAsync(other =>
-                    other.ExternalId != eventKey &&
-                    other.Title.ToLower() == title.ToLower()))
-            {
-                _statusMessage = "Мероприятие с таким названием уже существует.";
-                return;
-            }
-
             string dateText;
             DateTime? parsedDate;
             DateTime? localManualDate = null;
@@ -693,7 +710,9 @@
 
             var adminId = await Db.Users.Where(user => user.Email == _adminEmail).Select(user => user.Id).FirstOrDefaultAsync();
             var newTitle = title;
-            var newCategory = _mappedEventEditForm.Category.Trim();
+            var newCategory = StandardEventTypes.Contains(_mappedEventEditForm.Category, StringComparer.Ordinal)
+                ? _mappedEventEditForm.Category
+                : string.Empty;
             var newLocation = _mappedEventEditForm.Location.Trim();
             var newBody = _mappedEventEditForm.Body.Trim();
             if (item.IsManual)
@@ -802,19 +821,83 @@
 
     private async Task ReloadMappedEventsAsync()
     {
-        _events = await NewsService.GetUpcomingEventsAsync();
+        _events = await NewsService.GetLocalEventsAsync();
         _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
         await LoadManualEventsAsync();
     }
+
+    private static string NormalizeAdminEventType(string? category, string? title)
+    {
+        var source = (category ?? string.Empty).ToLowerInvariant().Replace('ё', 'е');
+        if (source.Contains("факультет") || source.Contains("институт") || source.Contains("кафедр") || source.Contains("направлен"))
+            source = string.Empty;
+        var text = $"{source} {title}".ToLowerInvariant().Replace('ё', 'е');
+        if (text.Contains("хакатон")) return "Хакатон";
+        if (text.Contains("олимпиад")) return "Олимпиада";
+        if (text.Contains("конференц")) return "Конференция";
+        if (text.Contains("встреч")) return "Встреча";
+        if (text.Contains("акци") || text.Contains("субботник") || text.Contains("донор")) return "Акция";
+        if (text.Contains("спорт") || text.Contains("соревнован") || text.Contains("турнир")) return "Спорт";
+        if (text.Contains("культур") || text.Contains("концерт") || text.Contains("выстав") || text.Contains("театр")) return "Культура";
+        if (text.Contains("наук") || text.Contains("научн") || text.Contains("исследован")) return "Наука";
+        if (text.Contains("фестивал")) return "Фестиваль";
+        return string.Empty;
+    }
+
+    private static string NormalizeEventIdentity(string? value) =>
+        System.Text.RegularExpressions.Regex.Replace((value ?? "").Replace('ё', 'е').Replace('Ё', 'Е'),
+            @"[^\p{L}\p{N}]+", " ").Trim().ToUpperInvariant();
+
+    private static double SimilarEventTitle(string? left, string? right)
+    {
+        var a = NormalizeEventIdentity(left);
+        var b = NormalizeEventIdentity(right);
+        if (a.Length == 0 || b.Length == 0) return 0;
+        var previous = Enumerable.Range(0, b.Length + 1).ToArray();
+        for (var i = 1; i <= a.Length; i++)
+        {
+            var current = new int[b.Length + 1];
+            current[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
+            }
+            previous = current;
+        }
+        return 1d - (double)previous[b.Length] / Math.Max(a.Length, b.Length);
+    }
+
+    private static bool SameEventPlace(string? left, string? right)
+    {
+        var a = NormalizeEventIdentity(left);
+        var b = NormalizeEventIdentity(right);
+        return a.Length > 0 && b.Length > 0 &&
+            (a == b || a.Contains(b, StringComparison.OrdinalIgnoreCase) || b.Contains(a, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static DateTime ToEventUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Local).ToUniversalTime()
+    };
 
     private async Task SaveManualEventAsync()
     {
         if (_savingManualEvent) return;
         _savingManualEvent = true;
         (string Url, string PhysicalPath)? savedImage = null;
+        (string Url, string PhysicalPath)? savedVideo = null;
+        var mediaCommitted = false;
         try
         {
             var title = _manualEventForm.Title.Trim();
+            if (!StandardEventTypes.Contains(_manualEventForm.Category, StringComparer.Ordinal))
+            {
+                _statusMessage = "Выбери один из девяти стандартных типов мероприятий.";
+                return;
+            }
             if (_manualEventForm.EventDate is not DateTime eventDate || eventDate <= DateTime.Now)
             {
                 _statusMessage = "Укажи дату и время в будущем.";
@@ -833,13 +916,6 @@
                 return;
             }
 
-            if (_events.Any(item => item.Title.Equals(title, StringComparison.OrdinalIgnoreCase)) ||
-                _manualEvents.Any(item => item.Title.Equals(title, StringComparison.OrdinalIgnoreCase)))
-            {
-                _statusMessage = "Мероприятие с таким названием уже есть в афише.";
-                return;
-            }
-
             var venue = VenueOptions.FirstOrDefault(option => option.Value == _manualVenueValue);
             var venueParts = venue?.Value.Split('|', 2);
             if (venueParts is not { Length: 2 })
@@ -848,12 +924,33 @@
                 return;
             }
 
-            var titleKey = title.ToLowerInvariant();
-            if (await Db.Events.AnyAsync(item =>
-                    item.ExternalId.StartsWith(Event.ManualExternalIdPrefix) &&
-                    item.Title.ToLower() == titleKey))
+            var eventDateUtc = DateTime.SpecifyKind(eventDate, DateTimeKind.Local).ToUniversalTime();
+            var utcDayStart = eventDateUtc.Date;
+            var utcDayEnd = utcDayStart.AddDays(1);
+            var sameDayEvents = await Db.Events.AsNoTracking()
+                .Where(item => item.EventDate >= utcDayStart && item.EventDate < utcDayEnd)
+                .ToListAsync();
+            var duplicate = sameDayEvents.Any(item =>
+                Math.Abs((item.EventDate - eventDateUtc).TotalMinutes) <= 15 &&
+                SimilarEventTitle(item.Title, title) >= 0.90 &&
+                SameEventPlace(item.Location, _manualEventForm.Location));
+            if (!duplicate)
             {
-                _statusMessage = "Мероприятие с таким названием уже добавлено.";
+                duplicate = _events.Any(item =>
+                    item.ParsedDate is DateTime parsedDate &&
+                    Math.Abs((ToEventUtc(parsedDate) - eventDateUtc).TotalMinutes) <= 15 &&
+                    SimilarEventTitle(item.Title, title) >= 0.90 &&
+                    SameEventPlace(item.Location, _manualEventForm.Location));
+            }
+            if (duplicate)
+            {
+                _statusMessage = "Похоже, такое мероприятие уже есть в эту дату, время и на этой площадке.";
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_manualEventVideoError))
+            {
+                _statusMessage = _manualEventVideoError;
                 return;
             }
 
@@ -864,18 +961,22 @@
                     _statusMessage = "Сначала выбери корректное изображение.";
                     return;
                 }
-                savedImage = await SaveManualEventImageAsync(_manualEventImageFile, _manualEventImageExtension);
+                savedImage = await MediaStorage.SaveImageAsync(_manualEventImageFile, _manualEventImageExtension, MaxManualImageBytes);
             }
+
+            if (_manualEventVideoFile is not null && _manualEventVideoExtension is not null)
+                savedVideo = await MediaStorage.SaveVideoAsync(_manualEventVideoFile, _manualEventVideoExtension, MaxManualVideoBytes);
 
             var localEvent = new Event
             {
                 ExternalId = Event.ManualExternalIdPrefix + Guid.NewGuid().ToString("N"),
                 Title = title,
                 Category = _manualEventForm.Category.Trim(),
-                EventDate = DateTime.SpecifyKind(eventDate, DateTimeKind.Local).ToUniversalTime(),
+                EventDate = eventDateUtc,
                 Location = _manualEventForm.Location.Trim(),
                 Description = _manualEventForm.Description.Trim(),
                 ImageUrl = savedImage?.Url ?? "/images/events/dstu-banner.svg",
+                VideoUrl = savedVideo?.Url ?? string.Empty,
                 SourceUrl = _manualEventForm.SourceUrl.Trim(),
                 IsFeatured = _manualEventForm.IsFeatured,
                 IsTop = _manualEventForm.IsTop
@@ -894,11 +995,14 @@
             try
             {
                 await Db.SaveChangesAsync();
+                mediaCommitted = true;
             }
             catch
             {
                 if (savedImage is not null && File.Exists(savedImage.Value.PhysicalPath))
                     File.Delete(savedImage.Value.PhysicalPath);
+                if (savedVideo is not null && File.Exists(savedVideo.Value.PhysicalPath))
+                    File.Delete(savedVideo.Value.PhysicalPath);
                 throw;
             }
 
@@ -906,12 +1010,31 @@
             _manualVenueValue = VenueOptions[0].Value;
             _manualEventImageFile = null;
             _manualEventImageExtension = null;
+            _manualEventVideoFile = null;
+            _manualEventVideoExtension = null;
+            _manualEventVideoError = "";
+            _manualVideoInputKey++;
             _manualEventImageError = "";
             _manualImageInputKey++;
             await LoadManualEventsAsync();
             _venueOverrides = await Db.EventVenueOverrides.AsNoTracking().ToListAsync();
-            _events = await NewsService.GetUpcomingEventsAsync();
+            _events = await NewsService.GetLocalEventsAsync();
             _statusMessage = $"Мероприятие «{title}» добавлено в афишу.";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Logger.LogWarning(ex, "Could not store uploaded media for a manually created event.");
+            if (!mediaCommitted)
+            {
+                foreach (var saved in new[] { savedImage, savedVideo })
+                    if (saved is not null && File.Exists(saved.Value.PhysicalPath))
+                        File.Delete(saved.Value.PhysicalPath);
+                _statusMessage = "Не удалось сохранить фото или видео. Проверь файл и повтори загрузку.";
+            }
+            else
+            {
+                _statusMessage = "Мероприятие сохранено, но список не удалось обновить. Обнови страницу.";
+            }
         }
         finally
         {
@@ -949,6 +1072,29 @@
         }
     }
 
+    private async Task OnManualEventVideoChangeAsync(InputFileChangeEventArgs args)
+    {
+        _manualEventVideoFile = null;
+        _manualEventVideoExtension = null;
+        _manualEventVideoError = "";
+        var file = args.File;
+        if (file.Size is <= 0 or > MaxManualVideoBytes)
+        {
+            _manualEventVideoError = "Размер видео должен быть больше 0 и не превышать 100 МБ.";
+            return;
+        }
+        var extension = Path.GetExtension(file.Name).ToLowerInvariant();
+        // Browser-reported MIME types are not reliable on every mobile file picker;
+        // the storage service validates the actual MP4/WebM container signature.
+        if (extension is not (".mp4" or ".webm"))
+        {
+            _manualEventVideoError = "Поддерживаются видео MP4 и WebM.";
+            return;
+        }
+        _manualEventVideoFile = file;
+        _manualEventVideoExtension = extension;
+    }
+
     private static async Task<string?> DetectManualImageExtensionAsync(IBrowserFile file)
     {
         await using var stream = file.OpenReadStream(MaxManualImageBytes);
@@ -975,29 +1121,6 @@
         return null;
     }
 
-    private async Task<(string Url, string PhysicalPath)> SaveManualEventImageAsync(IBrowserFile file, string extension)
-    {
-        var directory = Path.Combine(Environment.WebRootPath, "images", "events");
-        Directory.CreateDirectory(directory);
-        var fileName = $"manual-{Guid.NewGuid():N}{extension}";
-        var physicalPath = Path.Combine(directory, fileName);
-        var completed = false;
-        try
-        {
-            await using var source = file.OpenReadStream(MaxManualImageBytes);
-            await using var destination = new FileStream(
-                physicalPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-            await source.CopyToAsync(destination);
-            completed = true;
-            return ($"/images/events/{fileName}", physicalPath);
-        }
-        finally
-        {
-            if (!completed && File.Exists(physicalPath))
-                File.Delete(physicalPath);
-        }
-    }
-
     private static bool IsValidOptionalUrl(string? value) =>
         string.IsNullOrWhiteSpace(value) ||
         (Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
@@ -1014,6 +1137,7 @@
         _pendingStudentVerificationCount = await Db.StudentVerificationRequests.CountAsync(request => request.Status == StudentVerificationStatus.Pending);
         _bannedCount = await Db.Users.CountAsync(u => u.IsBanned);
         _allUsers = await Db.Users.Include(u => u.Profile).OrderBy(u => u.Profile != null ? u.Profile.FullName : u.Email).ToListAsync();
+        _moderatorIds = (await UserManager.GetUsersInRoleAsync("Moderator")).Select(user => user.Id).ToHashSet(StringComparer.Ordinal);
         _complaints = await Db.UserComplaints.OrderBy(c => c.Status).ThenByDescending(c => c.CreatedAt).Take(100).ToListAsync();
         _banAppeals = await Db.BanAppeals.OrderBy(appeal => appeal.Status).ThenByDescending(appeal => appeal.CreatedAt).ToListAsync();
         _pendingAppealsCount = _banAppeals.Count(appeal => appeal.Status == BanAppealStatus.Pending);
@@ -1084,6 +1208,40 @@
         _statusMessage = $"Команда «{team.Name}» удалена.";
         _selectedAdminTeam = null;
         await LoadDashboardAsync();
+    }
+
+    private async Task ToggleModeratorAsync(ApplicationUser user)
+    {
+        if (await UserManager.IsInRoleAsync(user, "Admin"))
+        {
+            _statusMessage = "Администратору нельзя назначить или снять роль модератора из этого списка.";
+            return;
+        }
+        IdentityResult result;
+        if (await UserManager.IsInRoleAsync(user, "Moderator"))
+            result = await UserManager.RemoveFromRoleAsync(user, "Moderator");
+        else
+            result = await UserManager.AddToRoleAsync(user, "Moderator");
+        if (!result.Succeeded)
+        {
+            _statusMessage = string.Join(" ", result.Errors.Select(error => error.Description));
+            return;
+        }
+        await UserManager.UpdateSecurityStampAsync(user);
+        var actorId = await Db.Users.Where(adminUser => adminUser.Email == _adminEmail)
+            .Select(adminUser => adminUser.Id).FirstOrDefaultAsync() ?? "";
+        var granted = await UserManager.IsInRoleAsync(user, "Moderator");
+        Db.AdminAuditLogs.Add(new AdminAuditLog
+        {
+            Action = granted ? "ModeratorGranted" : "ModeratorRevoked",
+            ActorUserId = actorId,
+            TargetUserId = user.Id,
+            Details = "Изменение роли модератора из списка пользователей."
+        });
+        await Db.SaveChangesAsync();
+        if (granted) _moderatorIds.Add(user.Id);
+        else _moderatorIds.Remove(user.Id);
+        _statusMessage = $"Статус модератора для {user.Email} обновлён.";
     }
 
     private void OpenUsersModal()

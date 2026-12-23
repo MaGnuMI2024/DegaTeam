@@ -17,9 +17,12 @@ public sealed class VapidKeyStore
     {
         _configuration = configuration;
         _logger = logger;
-        var dataDirectory = Path.Combine(environment.ContentRootPath, "App_Data");
-        Directory.CreateDirectory(dataDirectory);
-        _path = Path.Combine(dataDirectory, "vapid-keys.json");
+        var configuredPath = configuration["Push:KeyStorePath"]
+            ?? Environment.GetEnvironmentVariable("DEGATEAM_VAPID_KEY_PATH");
+        _path = string.IsNullOrWhiteSpace(configuredPath)
+            ? Path.Combine(environment.ContentRootPath, "App_Data", "vapid-keys.json")
+            : Path.GetFullPath(configuredPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         _keys = new Lazy<VapidKeyPair>(LoadOrCreate, LazyThreadSafetyMode.ExecutionAndPublication);
     }
 

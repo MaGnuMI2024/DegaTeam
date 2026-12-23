@@ -1,0 +1,296 @@
+@page "/moderator/events"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Moderator,Admin")]
+@using System.ComponentModel.DataAnnotations
+@using System.Security.Claims
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@using Dega.Team.WebApp.Services
+@inject ApplicationDbContext Db
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject EventMediaStorage MediaStorage
+@rendermode InteractiveServer
+
+<PageTitle>Мероприятия — модерация</PageTitle>
+
+<main class="moderator-events-page">
+    <div class="section-heading-row admin-heading">
+        <div>
+            <span class="section-index">DEGA.TEAM / MODERATOR</span>
+            <h1>Мероприятия</h1>
+            <p>Создавай мероприятия и отправляй их администраторам на проверку. Публикация произойдёт только после одобрения.</p>
+        </div>
+        <a class="button-outline small" href="/events">К афише ↗</a>
+    </div>
+
+    <section class="moderator-submit-section">
+        <h2>Предложить мероприятие</h2>
+        @if (!string.IsNullOrWhiteSpace(_message))
+        {
+            <p class="notice-line" role="status">@_message</p>
+        }
+        <EditForm Model="_form" OnValidSubmit="SubmitAsync">
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+            <div class="moderator-application-form">
+                <label>Название
+                    <InputText class="editorial-input" @bind-Value="_form.Title" maxlength="250" />
+                    <ValidationMessage For="() => _form.Title" />
+                </label>
+                <label>Тип мероприятия
+                    <InputSelect class="editorial-select" @bind-Value="_form.Category">
+                        @foreach (var category in Categories)
+                        {
+                            <option value="@category">@category</option>
+                        }
+                    </InputSelect>
+                </label>
+                <label>Дата и время
+                    <InputDate class="editorial-input" @bind-Value="_form.EventDate" />
+                </label>
+                <label>Место проведения
+                    <InputText class="editorial-input" @bind-Value="_form.Location" maxlength="500" />
+                </label>
+                <label>Описание
+                    <InputTextArea class="editorial-textarea" @bind-Value="_form.Description" rows="5" maxlength="6000" />
+                </label>
+                <label>Изображение (необязательно)
+                    <InputFile @key="_imageInputKey" class="editorial-input" accept="image/png,image/jpeg,image/webp" OnChange="OnEventImageChangeAsync" />
+                    <small>PNG, JPEG или WebP, до 5 МБ. Оставь пустым — будет использован стандартный баннер.</small>
+                    @if (_eventImageFile is not null) { <small>Выбрано: @_eventImageFile.Name</small> }
+                    @if (!string.IsNullOrWhiteSpace(_eventImageError)) { <small class="validation-message">@_eventImageError</small> }
+                </label>
+                <label>Видео MP4/WebM (необязательно)
+                    <InputFile @key="_videoInputKey" class="editorial-input" accept="video/mp4,video/webm" OnChange="OnEventVideoChangeAsync" />
+                    <small>MP4 или WebM, до 100 МБ. Видео будет воспроизводиться без звука и по кругу.</small>
+                    @if (_eventVideoFile is not null) { <small>Выбрано: @_eventVideoFile.Name</small> }
+                    @if (!string.IsNullOrWhiteSpace(_eventVideoError)) { <small class="validation-message">@_eventVideoError</small> }
+                </label>
+                <label>Ссылка на источник (необязательно)
+                    <InputText class="editorial-input" @bind-Value="_form.SourceUrl" maxlength="1500" />
+                </label>
+            </div>
+            <div class="admin-actions">
+                <button class="button-dark" type="submit" disabled="@_saving">@(_saving ? "Отправляем…" : "Отправить на проверку")</button>
+            </div>
+        </EditForm>
+    </section>
+
+    <section class="moderator-submit-section" style="margin-top:24px">
+        <div class="admin-section-head">
+            <div><span class="section-index">МОИ ЗАЯВКИ</span><h2>История мероприятий</h2></div>
+            <button type="button" class="button-outline small" @onclick="LoadAsync">Обновить ↻</button>
+        </div>
+        @if (_submissions.Count == 0)
+        {
+            <div class="editorial-empty compact">Ты ещё не отправлял мероприятия.</div>
+        }
+        else
+        {
+            <div class="admin-table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th>Мероприятие</th><th>Дата события</th><th>Отправлено</th><th>Статус</th><th>Комментарий</th></tr></thead>
+                    <tbody>
+                        @foreach (var item in _submissions)
+                        {
+                            <tr>
+                                <td>@item.Title<small>@item.Category</small></td>
+                                <td>@item.EventDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                                <td>@item.SubmittedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                                <td>@(item.Status == EventSubmissionStatus.Pending ? "На проверке" : item.Status == EventSubmissionStatus.Published ? "Опубликовано" : "Отклонено")</td>
+                                <td>@item.ReviewComment</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+</main>
+
+@code {
+    private static readonly string[] Categories = ["Наука", "Конференция", "Встреча", "Хакатон", "Олимпиада", "Акция", "Спорт", "Культура", "Фестиваль"];
+
+    private sealed class SubmissionForm
+    {
+        [Required, StringLength(250, MinimumLength = 3)] public string Title { get; set; } = "";
+        [Required] public string Category { get; set; } = "Наука";
+        [Required] public DateTime EventDate { get; set; } = DateTime.Today.AddDays(1);
+        [Required, StringLength(500, MinimumLength = 2)] public string Location { get; set; } = "";
+        [StringLength(6000)] public string Description { get; set; } = "";
+        [StringLength(1500)] public string SourceUrl { get; set; } = "";
+    }
+
+    private const long MaxImageBytes = 5 * 1024 * 1024;
+    private const long MaxVideoBytes = 100 * 1024 * 1024;
+
+    private readonly SubmissionForm _form = new();
+    private List<EventSubmission> _submissions = [];
+    private string _userId = "";
+    private string _message = "";
+    private bool _saving;
+    private IBrowserFile? _eventImageFile;
+    private string? _eventImageExtension;
+    private string _eventImageError = "";
+    private int _imageInputKey;
+    private IBrowserFile? _eventVideoFile;
+    private string? _eventVideoExtension;
+    private string _eventVideoError = "";
+    private int _videoInputKey;
+    private string? _savedImageUrl;
+    private string? _savedVideoUrl;
+    [Inject] private IWebHostEnvironment Environment { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        _userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "";
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_userId)) return;
+        _submissions = await Db.EventSubmissions.AsNoTracking()
+            .Where(x => x.SubmittedByUserId == _userId)
+            .OrderByDescending(x => x.SubmittedAt)
+            .ToListAsync();
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (_saving) return;
+        if (!Categories.Contains(_form.Category, StringComparer.Ordinal))
+        {
+            _message = "Выбери допустимый тип мероприятия.";
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(_eventImageError)) { _message = _eventImageError; return; }
+        if (!string.IsNullOrWhiteSpace(_eventVideoError)) { _message = _eventVideoError; return; }
+
+        _saving = true;
+        _message = "";
+        (string Url, string PhysicalPath)? savedImage = null;
+        (string Url, string PhysicalPath)? savedVideo = null;
+        try
+        {
+            if (_eventImageFile is not null && _eventImageExtension is not null)
+                savedImage = await MediaStorage.SaveImageAsync(_eventImageFile, _eventImageExtension, MaxImageBytes);
+            if (_eventVideoFile is not null && _eventVideoExtension is not null)
+                savedVideo = await MediaStorage.SaveVideoAsync(_eventVideoFile, _eventVideoExtension, MaxVideoBytes);
+            var submission = new EventSubmission
+            {
+                Title = _form.Title.Trim(),
+                Category = _form.Category,
+                EventDate = DateTime.SpecifyKind(_form.EventDate, DateTimeKind.Local).ToUniversalTime(),
+                Location = _form.Location.Trim(),
+                Description = _form.Description.Trim(),
+                ImageUrl = savedImage?.Url ?? _savedImageUrl ?? "/images/events/dstu-banner.svg",
+                VideoUrl = savedVideo?.Url ?? _savedVideoUrl ?? "",
+                SourceUrl = _form.SourceUrl.Trim(),
+                SubmittedByUserId = _userId,
+                Status = EventSubmissionStatus.Pending,
+                SubmittedAt = DateTime.UtcNow
+            };
+            Db.EventSubmissions.Add(submission);
+            await Db.SaveChangesAsync();
+            savedImage = null;
+            savedVideo = null;
+            _message = "Мероприятие отправлено администратору на проверку. До одобрения оно не появится в афише.";
+            _form.Title = "";
+            _form.Description = "";
+            _form.SourceUrl = "";
+            _savedImageUrl = null;
+            _savedVideoUrl = null;
+            _eventImageFile = null;
+            _eventVideoFile = null;
+            _eventImageError = "";
+            _eventVideoError = "";
+            _imageInputKey++;
+            _videoInputKey++;
+            await LoadAsync();
+        }
+        catch (DbUpdateException)
+        {
+            _message = "Не удалось сохранить заявку. Проверь подключение к базе данных и попробуй ещё раз.";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _message = "Не удалось сохранить фото или видео. Проверь файл и повтори загрузку.";
+        }
+        finally
+        {
+            foreach (var saved in new[] { savedImage, savedVideo })
+                if (saved is not null && File.Exists(saved.Value.PhysicalPath))
+                    File.Delete(saved.Value.PhysicalPath);
+            _saving = false;
+        }
+    }
+
+    private async Task OnEventImageChangeAsync(InputFileChangeEventArgs args)
+    {
+        _eventImageFile = null;
+        _eventImageExtension = null;
+        _eventImageError = "";
+        var file = args.File;
+        if (file.Size is <= 0 or > MaxImageBytes)
+        {
+            _eventImageError = "Размер изображения должен быть больше 0 и не превышать 5 МБ.";
+            return;
+        }
+        try
+        {
+            await using var stream = file.OpenReadStream(MaxImageBytes);
+            var header = new byte[12];
+            var count = 0;
+            while (count < header.Length)
+            {
+                var read = await stream.ReadAsync(header.AsMemory(count));
+                if (read == 0) break;
+                count += read;
+            }
+            _eventImageExtension = count >= 8 && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
+                ? ".png"
+                : count >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF
+                    ? ".jpg"
+                    : count >= 12 && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F' && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P'
+                        ? ".webp"
+                        : null;
+            if (_eventImageExtension is null)
+            {
+                _eventImageError = "Поддерживаются только настоящие изображения PNG, JPEG и WebP.";
+                return;
+            }
+            _eventImageFile = file;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            _eventImageError = "Не удалось прочитать изображение. Выбери файл ещё раз.";
+        }
+    }
+
+    private Task OnEventVideoChangeAsync(InputFileChangeEventArgs args)
+    {
+        _eventVideoFile = null;
+        _eventVideoExtension = null;
+        _eventVideoError = "";
+        var file = args.File;
+        if (file.Size is <= 0 or > MaxVideoBytes)
+        {
+            _eventVideoError = "Размер видео должен быть больше 0 и не превышать 100 МБ.";
+            return Task.CompletedTask;
+        }
+        var extension = Path.GetExtension(file.Name).ToLowerInvariant();
+        // Browser-reported MIME types are not reliable on every mobile file picker;
+        // the storage service validates the actual MP4/WebM container signature.
+        if (extension is not (".mp4" or ".webm"))
+        {
+            _eventVideoError = "Поддерживаются видео MP4 и WebM.";
+            return Task.CompletedTask;
+        }
+        _eventVideoFile = file;
+        _eventVideoExtension = extension;
+        return Task.CompletedTask;
+    }
+
+}

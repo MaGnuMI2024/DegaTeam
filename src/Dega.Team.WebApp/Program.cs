@@ -11,6 +11,9 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,6 +25,10 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor
         | ForwardedHeaders.XForwardedProto
         | ForwardedHeaders.XForwardedHost;
+    // Render terminates TLS at its ingress proxy. Trust the single forwarded
+    // hop so HTTPS scheme/host are correct for redirects and external auth URLs.
+    // Render's ingress supplies the authoritative X-Forwarded-* headers.
+    options.ForwardLimit = 1;
     options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
@@ -32,10 +39,22 @@ builder.Services.AddCascadingAuthenticationState();
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? "Data Source=Data/dega_dstu.db";
 builder.Services.AddDbContextFactory<ApplicationDbContext>(options => options.UseSqlite(connectionString));
-builder.Services.AddDataProtection();
+var dataProtectionKeysDirectory = builder.Configuration["DataProtection:KeysDirectory"];
+if (string.IsNullOrWhiteSpace(dataProtectionKeysDirectory))
+    dataProtectionKeysDirectory = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "data-protection-keys");
+Directory.CreateDirectory(dataProtectionKeysDirectory);
+builder.Services.AddDataProtection()
+    .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysDirectory));
 builder.Services.AddSingleton<BanAppealTicketService>();
+builder.Services.AddSingleton<EventMediaStorage>();
 builder.Services.AddScoped<StudentVerificationService>();
 builder.Services.AddScoped<MovementWorkflowService>();
+
+builder.Services.Configure<SecurityStampValidatorOptions>(options =>
+{
+    // Refresh role claims on the next authenticated request after an administrator changes roles.
+    options.ValidationInterval = TimeSpan.Zero;
+});
 
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
     {
@@ -67,7 +86,11 @@ builder.Services.ConfigureApplicationCookie(options =>
             context.RejectPrincipal();
             await context.HttpContext.SignOutAsync(IdentityConstants.ApplicationScheme);
             context.HttpContext.Response.Redirect($"/blocked?ticket={Uri.EscapeDataString(ticket)}");
+            return;
         }
+
+        // Preserve Identity's role/security-stamp refresh in addition to the custom ban check.
+        await SecurityStampValidator.ValidatePrincipalAsync(context);
     };
 });
 
@@ -100,6 +123,19 @@ using (var scope = app.Services.CreateScope())
     var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
     if (!await roleManager.RoleExistsAsync("Admin"))
         await roleManager.CreateAsync(new IdentityRole("Admin"));
+    if (!await roleManager.RoleExistsAsync("Moderator"))
+        await roleManager.CreateAsync(new IdentityRole("Moderator"));
+
+    var configuredAdminEmail = app.Configuration["Admin:Email"];
+    if (!string.IsNullOrWhiteSpace(configuredAdminEmail))
+    {
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var configuredAdmin = await userManager.FindByEmailAsync(configuredAdminEmail);
+        if (configuredAdmin is not null && !(await userManager.GetRolesAsync(configuredAdmin)).Contains("Admin"))
+            await userManager.AddToRoleAsync(configuredAdmin, "Admin");
+    }
+
+    // No application-data reset is run at startup; existing users and event data are preserved.
 }
 
 if (!app.Environment.IsDevelopment())
@@ -110,6 +146,24 @@ if (!app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 app.UseStaticFiles();
+
+// Uploaded event media lives in App_Data (a persistent writable volume in Docker),
+// while keeping stable public URLs compatible with existing VideoUrl/ImageUrl values.
+var eventMediaStorage = app.Services.GetRequiredService<EventMediaStorage>();
+var eventMediaContentTypes = new FileExtensionContentTypeProvider();
+eventMediaContentTypes.Mappings[".mp4"] = "video/mp4";
+eventMediaContentTypes.Mappings[".webm"] = "video/webm";
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(eventMediaStorage.ImagesDirectory),
+    RequestPath = EventMediaStorage.ImageRequestPath
+});
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(eventMediaStorage.VideosDirectory),
+    RequestPath = EventMediaStorage.VideoRequestPath,
+    ContentTypeProvider = eventMediaContentTypes
+});
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();

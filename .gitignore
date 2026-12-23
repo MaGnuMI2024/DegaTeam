@@ -2,6 +2,7 @@
 # Generated local secrets
 App_Data/vapid-keys.json
 App_Data/vapid-keys.json.tmp
+App_Data/event-media/
 **/Data/*.db
 **/Data/*.db-shm
 **/Data/*.db-wal

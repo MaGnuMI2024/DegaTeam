@@ -6,6 +6,8 @@
 @using Dega.Team.WebApp.Data.Entities
 @using Dega.Team.WebApp.Services
 @inject ApplicationDbContext Db
+@inject UserManager<ApplicationUser> UserManager
+@using Microsoft.AspNetCore.Identity
 @rendermode InteractiveServer
 
 <div class="public-profile-page">
@@ -22,7 +24,7 @@
         <div class="profile-back-row"><a href="javascript:history.back()" class="text-arrow">← Назад</a>@if (!_isDemo && _currentUserId != UserId){<button class="report-link" @onclick="() => _showReport = true">Пожаловаться на профиль</button>}</div>
         <section class="public-profile-card">
             <img class="public-profile-avatar" src="@(_profile.AvatarUrl ?? "/images/avatars/default.svg")" onerror="this.onerror=null;this.src='/images/avatars/default.svg';" alt="" />
-            <div class="public-profile-info"><span class="section-index">УЧАСТНИК DEGA.TEAM</span><h1>@_profile.FullName</h1><p>@_profile.Faculty · @CourseLabel(_profile.Course) · @_profile.University</p>@if (_profile.IsVerifiedStudent) { <span class="admin-status status-success public-profile-verification">Статус студента подтверждён</span> }</div>
+            <div class="public-profile-info"><span class="section-index">УЧАСТНИК DEGA.TEAM</span><h1>@_profile.FullName</h1>@if (_isModerator) { <span class="admin-status status-success public-profile-verification">Модератор</span> }<p>@_profile.Faculty · @CourseLabel(_profile.Course) · @_profile.University</p>@if (_profile.IsVerifiedStudent) { <span class="admin-status status-success public-profile-verification">Статус студента подтверждён</span> }</div>
             <div class="public-profile-bio"><span>О СЕБЕ</span><p>@(string.IsNullOrWhiteSpace(_profile.Bio) ? "Пользователь пока не добавил описание." : _profile.Bio)</p></div>
             <div class="public-profile-skills"><span>НАВЫКИ И ИНТЕРЕСЫ</span><div>@foreach (var skill in ParseSkills(_profile.SkillsJson)){<i>@skill</i>}</div></div>
             <ProfileContacts Profile="_profile" CanSeeContacts="_canSeeContacts" IsDemo="_isDemo" />
@@ -77,6 +79,7 @@
     private bool _submitting;
     private bool _loading = true;
     private bool _canSeeContacts;
+    private bool _isModerator;
     private bool _isDemo;
     private List<SelectedEvidence> _selectedEvidence = [];
     private string _evidenceError = "";
@@ -92,6 +95,8 @@
             if (!string.IsNullOrWhiteSpace(email)) _currentUserId = await Db.Users.Where(u => u.Email == email).Select(u => u.Id).FirstOrDefaultAsync() ?? "";
         }
         _profile = await Db.UserProfiles.FirstOrDefaultAsync(p => p.UserId == UserId && p.User.IsBanned == false);
+        var profileUser = _profile is null ? null : await UserManager.FindByIdAsync(UserId);
+        _isModerator = profileUser is not null && await UserManager.IsInRoleAsync(profileUser, "Moderator");
         _canSeeContacts = !_isDemo && _profile is not null &&
             (_currentUserId == UserId || _profile.ShowContacts);
         _loading = false;

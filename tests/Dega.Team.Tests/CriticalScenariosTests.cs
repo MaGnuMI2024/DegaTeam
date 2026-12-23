@@ -54,6 +54,32 @@ public sealed class CriticalScenariosTests
     }
 
     [Fact]
+    public async Task Pending_event_submission_is_not_inserted_into_the_public_events_table()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await using var db = new ApplicationDbContext(options);
+        await db.Database.MigrateAsync();
+        db.EventSubmissions.Add(new EventSubmission
+        {
+            Title = "Test moderator event",
+            Category = "Наука",
+            EventDate = DateTime.UtcNow.AddDays(3),
+            Location = "ДГТУ",
+            SubmittedByUserId = "moderator-1",
+            Status = EventSubmissionStatus.Pending
+        });
+        await db.SaveChangesAsync();
+
+        Assert.Equal(1, await db.EventSubmissions.CountAsync());
+        Assert.Equal(0, await db.Events.CountAsync());
+    }
+
+    [Fact]
     public async Task Student_verification_can_be_resubmitted_after_rejection_and_preserves_the_reason()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -392,7 +418,7 @@ public sealed class CriticalScenariosTests
     }
 
     [Fact]
-    public async Task Manual_events_are_merged_with_cached_university_events()
+    public async Task Manual_events_are_loaded_from_the_local_database()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -423,7 +449,7 @@ public sealed class CriticalScenariosTests
             cache: cache,
             dbContextFactory: new TestDbContextFactory(options));
 
-        var firstResult = await service.GetUpcomingEventsAsync();
+        var firstResult = await service.GetLocalEventsAsync();
         var manualEvent = Assert.Single(firstResult, item => item.Title == "Ручной фестиваль");
         Assert.Equal("Культура", manualEvent.Category);
         Assert.Equal("Ростов-на-Дону, ДГТУ", manualEvent.Location);
@@ -442,71 +468,12 @@ public sealed class CriticalScenariosTests
         });
         await db.SaveChangesAsync();
 
-        var cachedResult = await service.GetUpcomingEventsAsync();
+        var cachedResult = await service.GetLocalEventsAsync();
         var nonTopEvent = Assert.Single(cachedResult, item => item.Title == "Вторая ручная лекция");
         Assert.Equal("Вторая ручная лекция", nonTopEvent.Title);
-        Assert.Single(await service.GetUpcomingEventsAsync(categoryFilter: "Культура"));
+        Assert.Single(await service.GetLocalEventsAsync(categoryFilter: "Культура"));
         Assert.Equal("Ручной фестиваль",
-            Assert.Single(await service.GetUpcomingEventsAsync(categoryFilter: "Несуществующая")).Title);
-    }
-
-    [Fact]
-    public async Task Upcoming_events_are_loaded_from_the_published_DGTU_calendar_api()
-    {
-        const string response = """
-            {
-              "data": [
-                {
-                  "eventID": 2913,
-                  "name": "Профориентационный квест",
-                  "description": "Мероприятие в Кванториуме",
-                  "place": "Гагарина, 1",
-                  "dateStart": "2027-01-31T15:00:00",
-                  "dateEnd": "2027-01-31T17:00:00",
-                  "typeEvent": "Кораблестроение и морская техника",
-                  "statusID": 3,
-                  "status": "Опубликовано"
-                },
-                {
-                  "eventID": 2915,
-                  "name": "Ранее мероприятие",
-                  "description": "Событие на день раньше",
-                  "place": "8-701",
-                  "dateStart": "2027-01-30T09:00:00",
-                  "dateEnd": "2027-01-30T10:00:00",
-                  "typeEvent": "Наука",
-                  "statusID": 3,
-                  "status": "Опубликовано"
-                },
-                {
-                  "eventID": 2914,
-                  "name": "Черновик мероприятия",
-                  "dateStart": "2027-01-31T15:00:00",
-                  "statusID": 1,
-                  "status": "Черновик"
-                }
-              ]
-            }
-            """;
-        var handler = new CapturingResponseHandler(response);
-        using var cache = new MemoryCache(new MemoryCacheOptions());
-        var service = new DstuNewsService(new HttpClient(handler), cache: cache);
-
-        var events = await service.GetUpcomingEventsAsync();
-
-        Assert.Equal(new[] { "Ранее мероприятие", "Профориентационный квест" }, events.Select(item => item.Title));
-        var loadedEvent = events[1];
-        Assert.Equal("Профориентационный квест", loadedEvent.Title);
-        Assert.Equal("Кораблестроение и морская техника", loadedEvent.Category);
-        Assert.Equal("Гагарина, 1", loadedEvent.Location);
-        Assert.Equal("31 января 2027, 15:00–17:00", loadedEvent.DateText);
-        Assert.Equal("Мероприятие в Кванториуме", loadedEvent.Body);
-        Assert.Equal("lk-event:2913", loadedEvent.AdminKey);
-        Assert.Equal("https://lk.donstu.ru/WebApp/#/EventsCalendar/Common/EventView/2913", loadedEvent.Url);
-        Assert.Equal("lk.donstu.ru", handler.RequestUri?.Host);
-        Assert.Contains("/api/EventCalendar/EventListForCalendar", handler.RequestUri?.AbsolutePath);
-        Assert.Contains("dateFrom=", handler.RequestUri?.Query);
-        Assert.Contains("dateTo=", handler.RequestUri?.Query);
+            Assert.Single(await service.GetLocalEventsAsync(categoryFilter: "Несуществующая")).Title);
     }
 
     [Fact]
@@ -521,18 +488,28 @@ public sealed class CriticalScenariosTests
         await db.Database.EnsureCreatedAsync();
 
         var manualKey = Event.ManualExternalIdPrefix + Guid.NewGuid().ToString("N");
-        db.Events.Add(new Event
-        {
-            ExternalId = manualKey,
-            Title = "Скрытая ручная лекция",
-            Category = "Лекция",
-            EventDate = DateTime.UtcNow.AddDays(3),
-            Location = "ДГТУ"
-        });
+        var hiddenManualKey = Event.ManualExternalIdPrefix + Guid.NewGuid().ToString("N");
+        db.Events.AddRange(
+            new Event
+            {
+                ExternalId = manualKey,
+                Title = "Исходное название конференции",
+                Category = "Лекция",
+                EventDate = DateTime.UtcNow.AddDays(3),
+                Location = "ДГТУ"
+            },
+            new Event
+            {
+                ExternalId = hiddenManualKey,
+                Title = "Скрытая ручная лекция",
+                Category = "Лекция",
+                EventDate = DateTime.UtcNow.AddDays(4),
+                Location = "ДГТУ"
+            });
         db.EventAdminOverrides.AddRange(
             new EventAdminOverride
             {
-                EventKey = "https://news.donstu.ru/events/open-science",
+                EventKey = manualKey,
                 Title = "Отредактированная конференция",
                 Category = "Наука",
                 DateText = "15 декабря 2026",
@@ -542,17 +519,7 @@ public sealed class CriticalScenariosTests
             },
             new EventAdminOverride
             {
-                EventKey = "https://news.donstu.ru/events/removed",
-                Title = "Удалённая конференция",
-                Category = "Наука",
-                DateText = "16 декабря 2026",
-                Location = "ДГТУ",
-                Body = "",
-                IsDeleted = true
-            },
-            new EventAdminOverride
-            {
-                EventKey = manualKey,
+                EventKey = hiddenManualKey,
                 Title = "Скрытая ручная лекция",
                 Category = "Лекция",
                 DateText = "17 декабря 2026",
@@ -564,16 +531,11 @@ public sealed class CriticalScenariosTests
 
         using var cache = new MemoryCache(new MemoryCacheOptions());
         var service = new DstuNewsService(
-            new HttpClient(new StaticResponseHandler("""
-                <html><body>
-                  <article><h4><a href="/events/open-science">Открытая научная конференция ДГТУ</a></h4></article>
-                  <article><h4><a href="/events/removed">Конференция с удалённой программой ДГТУ</a></h4></article>
-                </body></html>
-                """)),
+            new HttpClient(new StaticResponseHandler("")),
             cache: cache,
             dbContextFactory: new TestDbContextFactory(options));
 
-        var events = await service.GetUpcomingEventsAsync();
+        var events = await service.GetLocalEventsAsync();
 
         var edited = Assert.Single(events);
         Assert.Equal("Отредактированная конференция", edited.Title);
@@ -583,7 +545,7 @@ public sealed class CriticalScenariosTests
         Assert.True(edited.IsTop);
         Assert.Equal("Отредактированная конференция", edited.Title);
         Assert.Equal("Отредактированная конференция",
-            Assert.Single(await service.GetUpcomingEventsAsync(categoryFilter: "Несуществующая")).Title);
+            Assert.Single(await service.GetLocalEventsAsync(categoryFilter: "Несуществующая")).Title);
     }
 
     [Fact]

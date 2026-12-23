@@ -1,0 +1,200 @@
+@using System.Security.Claims
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@inject ApplicationDbContext Db
+@inject AuthenticationStateProvider AuthenticationStateProvider
+
+<section class="admin-section event-submission-admin" id="admin-event-submissions">
+    <div class="admin-section-head"><div><span class="section-index">АФИША / МОДЕРАЦИЯ</span><h2>Заявки на мероприятия</h2><p>Новые карточки модераторов не публикуются автоматически. Проверь содержимое и одобри или отклони заявку.</p></div><div class="admin-submission-head-actions"><span class="count-label">@_pending.Count ожидают</span><button type="button" class="button-outline small" @onclick="ReloadAsync">Обновить ↻</button></div></div>
+    @if (!string.IsNullOrWhiteSpace(_message)) { <div class="notice-line" role="status">@_message</div> }
+    @if (_pending.Count == 0) { <div class="editorial-empty compact">Новых мероприятий на проверке нет.</div> }
+    @foreach (var item in _pending)
+    {
+        <article class="event-submission-review-card">
+            <div class="event-submission-review-main">
+                @if (!string.IsNullOrWhiteSpace(item.VideoUrl))
+                { <video src="@item.VideoUrl" muted loop autoplay playsinline controls preload="metadata"></video> }
+                else if (item.ImageUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || item.ImageUrl.StartsWith('/'))
+                { <img src="@item.ImageUrl" alt="Изображение мероприятия" loading="lazy" /> }
+                <div><span class="section-index">@item.Category · @item.SubmittedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</span><h3>@item.Title</h3><p><strong>Дата:</strong> @item.EventDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</p><p><strong>Место:</strong> @item.Location</p><p>@(string.IsNullOrWhiteSpace(item.Description) ? "Описание не указано." : item.Description)</p>@if (!string.IsNullOrWhiteSpace(item.SourceUrl)) { <a href="@item.SourceUrl" target="_blank" rel="noopener noreferrer">Открыть источник ↗</a> }</div>
+            </div>
+            <label class="event-submission-review-comment">Комментарий при отклонении<textarea class="editorial-textarea" rows="2" maxlength="1200" @bind="_comments[item.Id]"></textarea></label>
+            <div class="admin-actions"><button type="button" class="button-dark small" @onclick="() => ReviewAsync(item.Id, true)">Принять и опубликовать</button><button type="button" class="button-outline small" @onclick="() => ReviewAsync(item.Id, false)">Отклонить</button></div>
+        </article>
+    }
+</section>
+
+@code {
+    private List<EventSubmission> _pending = [];
+    private readonly Dictionary<int, string> _comments = [];
+    private string _adminId = "";
+    private string _message = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        _adminId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "";
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _pending = await Db.EventSubmissions.Where(item => item.Status == EventSubmissionStatus.Pending)
+            .OrderBy(item => item.SubmittedAt).ToListAsync();
+        foreach (var item in _pending) _comments.TryAdd(item.Id, "");
+    }
+
+    private async Task ReviewAsync(int id, bool approve)
+    {
+        var item = await Db.EventSubmissions.FirstOrDefaultAsync(row => row.Id == id && row.Status == EventSubmissionStatus.Pending);
+        if (item is null) { _message = "Заявка уже обработана или не найдена."; await ReloadAsync(); return; }
+        if (approve)
+        {
+            var allowedTypes = new[] { "Наука", "Конференция", "Встреча", "Хакатон", "Олимпиада", "Акция", "Спорт", "Культура", "Фестиваль" };
+            var normalizedCategory = allowedTypes.Contains(item.Category, StringComparer.Ordinal)
+                ? item.Category
+                : string.Empty;
+            var eventId = $"{Event.ManualExternalIdPrefix}submission:{item.Id}";
+            var alreadyPublished = await Db.Events.FirstOrDefaultAsync(ev => ev.ExternalId == eventId);
+            if (alreadyPublished is not null)
+            {
+                PreserveMissingSubmittedMedia(alreadyPublished, item);
+                item.PublishedEventId = alreadyPublished.Id;
+            }
+            else
+            {
+                var eventDate = DateTime.SpecifyKind(item.EventDate, DateTimeKind.Utc);
+                var dayStart = eventDate.Date;
+                var dayEnd = dayStart.AddDays(1);
+                // Keep candidates tracked: when a submission matches an existing event,
+                // its missing image/video must be saved together with the approval.
+                var candidates = await Db.Events
+                    .Where(ev => ev.EventDate >= dayStart && ev.EventDate < dayEnd)
+                    .ToListAsync();
+                var duplicate = candidates.FirstOrDefault(ev =>
+                    Math.Abs((ev.EventDate - eventDate).TotalMinutes) <= 15 &&
+                    ((SameCanonicalUrl(ev.SourceUrl, item.SourceUrl) && SimilarText(ev.Title, item.Title) >= 0.75) ||
+                     (SimilarText(ev.Title, item.Title) >= 0.90 && SamePlace(ev.Location, item.Location))));
+                if (duplicate is not null)
+                {
+                    // A submission may be merged into an existing event. Keep its
+                    // uploaded video/photo whenever the matched event has no media.
+                    PreserveMissingSubmittedMedia(duplicate, item);
+                    item.PublishedEventId = duplicate.Id;
+                }
+                else
+                {
+                    var published = new Event
+                    {
+                        ExternalId = eventId, Title = item.Title, Category = normalizedCategory,
+                        EventDate = eventDate,
+                        Location = item.Location, Description = item.Description,
+                        ImageUrl = item.ImageUrl, VideoUrl = item.VideoUrl, SourceUrl = item.SourceUrl
+                    };
+                    Db.Events.Add(published);
+                    try
+                    {
+                        await Db.SaveChangesAsync();
+                        item.PublishedEventId = published.Id;
+                    }
+                    catch (DbUpdateException)
+                    {
+                        Db.Entry(published).State = EntityState.Detached;
+                        var concurrentlyPublished = await Db.Events.FirstOrDefaultAsync(ev => ev.ExternalId == eventId);
+                        if (concurrentlyPublished is null) throw;
+                        PreserveMissingSubmittedMedia(concurrentlyPublished, item);
+                        item.PublishedEventId = concurrentlyPublished.Id;
+                    }
+                }
+            }
+            item.Status = EventSubmissionStatus.Published;
+            item.ReviewComment = "Мероприятие одобрено и опубликовано.";
+            _message = "Мероприятие принято и опубликовано в афише.";
+        }
+        else
+        {
+            item.Status = EventSubmissionStatus.Rejected;
+            item.ReviewComment = string.IsNullOrWhiteSpace(_comments.GetValueOrDefault(id)) ? "Заявка отклонена администратором." : _comments[id].Trim();
+            _message = "Заявка отклонена. Мероприятие не появится в публичной афише.";
+        }
+        item.ReviewedAt = DateTime.UtcNow;
+        item.ReviewedByUserId = _adminId;
+        Db.AdminAuditLogs.Add(new AdminAuditLog
+        {
+            Action = approve ? "EventSubmissionApproved" : "EventSubmissionRejected",
+            ActorUserId = _adminId,
+            TargetUserId = item.SubmittedByUserId,
+            Details = $"Заявка #{item.Id}: {item.Title}. {item.ReviewComment}"
+        });
+        await Db.SaveChangesAsync();
+        await ReloadAsync();
+    }
+
+    private static void PreserveMissingSubmittedMedia(Event published, EventSubmission submission)
+    {
+        var publishedHasPhoto = !string.IsNullOrWhiteSpace(published.ImageUrl) &&
+            !published.ImageUrl.EndsWith("/dstu-banner.svg", StringComparison.OrdinalIgnoreCase);
+        var submittedHasPhoto = !string.IsNullOrWhiteSpace(submission.ImageUrl) &&
+            !submission.ImageUrl.EndsWith("/dstu-banner.svg", StringComparison.OrdinalIgnoreCase);
+
+        if (!publishedHasPhoto && submittedHasPhoto)
+            published.ImageUrl = submission.ImageUrl;
+
+        if (string.IsNullOrWhiteSpace(published.VideoUrl) && !string.IsNullOrWhiteSpace(submission.VideoUrl))
+            published.VideoUrl = submission.VideoUrl;
+    }
+
+    private static string NormalizeDedupText(string? value) =>
+        System.Text.RegularExpressions.Regex.Replace((value ?? "").Replace('ё', 'е').Replace('Ё', 'Е'),
+            @"[^\p{L}\p{N}]+", " ").Trim().ToUpperInvariant();
+
+    private static bool SamePlace(string? left, string? right)
+    {
+        var a = NormalizeDedupText(left);
+        var b = NormalizeDedupText(right);
+        return a.Length > 0 && b.Length > 0 &&
+            (a == b || a.Contains(b, StringComparison.OrdinalIgnoreCase) || b.Contains(a, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool SameCanonicalUrl(string? left, string? right)
+    {
+        static string Canonical(string? value)
+        {
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return string.Empty;
+            var builder = new UriBuilder(uri);
+            var query = System.Web.HttpUtility.ParseQueryString(builder.Query);
+            foreach (var key in query.AllKeys.Where(key => key is not null &&
+                (key.StartsWith("utm_", StringComparison.OrdinalIgnoreCase) ||
+                 key.Equals("from", StringComparison.OrdinalIgnoreCase) ||
+                 key.Equals("yclid", StringComparison.OrdinalIgnoreCase) ||
+                 key.Equals("_openstat", StringComparison.OrdinalIgnoreCase))).ToList())
+                query.Remove(key);
+            builder.Query = query.ToString() ?? "";
+            return builder.Uri.ToString().TrimEnd('/');
+        }
+        var a = Canonical(left);
+        var b = Canonical(right);
+        return a.Length > 0 && a.Equals(b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static double SimilarText(string? left, string? right)
+    {
+        var a = NormalizeDedupText(left);
+        var b = NormalizeDedupText(right);
+        if (a.Length == 0 || b.Length == 0) return 0;
+        var previous = Enumerable.Range(0, b.Length + 1).ToArray();
+        for (var i = 1; i <= a.Length; i++)
+        {
+            var current = new int[b.Length + 1];
+            current[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
+            }
+            previous = current;
+        }
+        return 1d - (double)previous[b.Length] / Math.Max(a.Length, b.Length);
+    }
+}

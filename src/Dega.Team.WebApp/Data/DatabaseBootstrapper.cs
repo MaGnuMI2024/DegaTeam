@@ -66,6 +66,30 @@ public static class DatabaseBootstrapper
             """);
 
         await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS EventSubmissions (
+                Id INTEGER NOT NULL CONSTRAINT PK_EventSubmissions PRIMARY KEY AUTOINCREMENT,
+                Title TEXT NOT NULL,
+                Category TEXT NOT NULL,
+                EventDate TEXT NOT NULL,
+                Location TEXT NOT NULL,
+                Description TEXT NOT NULL,
+                ImageUrl TEXT NOT NULL,
+                SourceUrl TEXT NOT NULL,
+                SubmittedByUserId TEXT NOT NULL,
+                Status INTEGER NOT NULL DEFAULT 0,
+                ReviewComment TEXT NOT NULL DEFAULT '',
+                SubmittedAt TEXT NOT NULL,
+                ReviewedAt TEXT NULL,
+                ReviewedByUserId TEXT NULL,
+                PublishedEventId INTEGER NULL
+            );
+            CREATE INDEX IF NOT EXISTS IX_EventSubmissions_Status_SubmittedAt
+                ON EventSubmissions (Status, SubmittedAt);
+            CREATE INDEX IF NOT EXISTS IX_EventSubmissions_SubmittedByUserId
+                ON EventSubmissions (SubmittedByUserId);
+            """);
+
+        await db.Database.ExecuteSqlRawAsync("""
             CREATE UNIQUE INDEX IF NOT EXISTS IX_Teams_EventTitle ON Teams (EventTitle);
             CREATE UNIQUE INDEX IF NOT EXISTS IX_EventRegistrations_UserId_EventTitle
                 ON EventRegistrations (UserId, EventTitle);

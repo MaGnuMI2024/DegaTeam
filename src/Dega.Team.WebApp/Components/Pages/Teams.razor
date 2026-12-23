@@ -608,7 +608,7 @@
             }
         }
 
-        try { _availableEvents = await NewsService.GetUpcomingEventsAsync(); }
+        try { _availableEvents = await NewsService.GetLocalEventsAsync(); }
         catch { _availableEvents = []; _statusMessage = "Не удалось загрузить список мероприятий. Для создания команды проверь подключение к интернету."; }
         if (!string.IsNullOrWhiteSpace(EventFromQuery)) _eventTitle = EventFromQuery;
         _showCreate = CreateFromQuery == "1" && HasCommunityAccess;

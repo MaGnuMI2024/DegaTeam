@@ -1,0 +1,225 @@
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.EntityFrameworkCore
+@using Dega.Team.WebApp.Data
+@using Dega.Team.WebApp.Data.Entities
+@inject ApplicationDbContext Db
+@inject UserManager<ApplicationUser> UserManager
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider AuthStateProvider
+
+<section class="admin-section moderator-admin-panel" id="admin-moderators">
+    <div class="admin-section-head"><div><span class="section-index">ДОСТУП / КОМАНДА</span><h2>Заявки на модераторство</h2><p>Проверяй резюме и назначай роль только после принятия заявки.</p></div><span class="count-label">@_pending.Count ожидают</span></div>
+    @if (!string.IsNullOrWhiteSpace(_message)) { <div class="notice-line" role="status">@_message</div> }
+    @if (_pending.Count == 0) { <div class="editorial-empty compact">Заявок на рассмотрении нет.</div> }
+    @foreach (var application in _pending)
+    {
+        <article class="event-submission-review-card">
+            <div class="event-submission-review-main">
+                <div>
+                    <span class="section-index">ЗАЯВКА #@application.Id · @application.SubmittedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</span>
+                    <h3>@application.FullName</h3>
+                    <p><strong>Группа:</strong> @application.GroupName</p>
+                    <p><strong>Факультет / институт:</strong> @application.Faculty</p>
+                    <p class="moderator-resume-text">@application.Resume</p>
+                    <a class="text-arrow" href="@($"/profile/{application.UserId}")" target="_blank">Открыть профиль заявителя ↗</a>
+                </div>
+            </div>
+            <label class="event-submission-review-comment">Комментарий заявителю
+                <textarea class="editorial-textarea" rows="2" maxlength="1200" @bind="_comments[application.Id]"></textarea>
+            </label>
+            <div class="admin-actions">
+                <button type="button" class="button-dark small" @onclick="() => ReviewApplicationAsync(application.Id, true)">Принять и назначить модератором</button>
+                <button type="button" class="button-outline small" @onclick="() => ReviewApplicationAsync(application.Id, false)">Отклонить</button>
+            </div>
+        </article>
+    }
+
+    <div class="admin-section-head moderator-list-heading"><div><span class="section-index">ИСТОРИЯ ЗАЯВОК</span><h2>Все заявки на модераторство</h2></div></div>
+    @if (_history.Count == 0) { <div class="editorial-empty compact">История заявок пуста.</div> }
+    else
+    {
+        <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Заявитель</th><th>Дата</th><th>Статус</th><th>Комментарий</th></tr></thead><tbody>
+            @foreach (var application in _history)
+            {
+                <tr><td><a href="@($"/profile/{application.UserId}")">@application.FullName</a><small>@application.GroupName · @application.Faculty</small></td>
+                    <td>@application.SubmittedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                    <td>@(application.Status == ModeratorApplicationStatus.Pending ? "На рассмотрении" : application.Status == ModeratorApplicationStatus.Accepted ? "Принята" : "Отклонена")</td>
+                    <td>@application.AdminComment</td></tr>
+            }
+        </tbody></table></div>
+    }
+
+    <div class="admin-section-head moderator-list-heading"><div><span class="section-index">УПРАВЛЕНИЕ ДОСТУПОМ</span><h2>Модераторы</h2><p>Снятие роли не удаляет ранее опубликованные мероприятия.</p></div><button type="button" class="button-outline small" @onclick="ReloadAsync">Обновить ↻</button></div>
+    @if (_moderators.Count == 0) { <div class="editorial-empty compact">Действующих модераторов пока нет.</div> }
+    else
+    {
+        <div class="admin-table-wrap"><table class="admin-table">
+            <thead><tr><th>Модератор</th><th>Данные</th><th>Назначен</th><th>Мероприятия</th><th>Статус</th><th>Действие</th></tr></thead>
+            <tbody>
+            @foreach (var moderator in _moderators)
+            {
+                <tr>
+                    <td><a href="@($"/profile/{moderator.UserId}")">@moderator.FullName</a><small>@moderator.Email</small></td>
+                    <td>@moderator.GroupName<small>@moderator.Faculty</small></td>
+                    <td>@(moderator.AssignedAt?.ToLocalTime().ToString("dd.MM.yyyy") ?? "Ранее")</td>
+                    <td>Создано: @moderator.Created · Одобрено: @moderator.Published · Отклонено: @moderator.Rejected</td>
+                    <td><span class="admin-status status-success">Активен</span></td>
+                    <td><button type="button" class="button-outline small" @onclick="() => ToggleModeratorAsync(moderator.UserId, false)">Снять права</button></td>
+                </tr>
+            }
+            </tbody>
+        </table></div>
+    }
+    @if (_moderatorEvents.Count > 0)
+    {
+        <div class="admin-section-head"><div><span class="section-index">КОНТЕНТ МОДЕРАТОРОВ</span><h2>Созданные мероприятия</h2></div></div>
+        <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Мероприятие</th><th>Автор</th><th>Дата события</th><th>Статус</th></tr></thead><tbody>
+            @foreach (var item in _moderatorEvents)
+            {
+                <tr><td>@item.Title</td><td><a href="@($"/profile/{item.SubmittedByUserId}")">@_moderatorNames.GetValueOrDefault(item.SubmittedByUserId, "Модератор")</a></td><td>@item.EventDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                    <td>@(item.Status == EventSubmissionStatus.Pending ? "На проверке" : item.Status == EventSubmissionStatus.Published ? "Опубликовано" : "Отклонено")</td></tr>
+            }
+        </tbody></table></div>
+    }
+    @if (_revokedUsers.Count > 0)
+    {
+        <div class="admin-section-head"><div><h3>Пользователи без активной роли модератора</h3></div></div>
+        <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Пользователь</th><th>Действие</th></tr></thead><tbody>
+            @foreach (var item in _revokedUsers)
+            {
+                <tr><td>@item.Name<small>@item.Email</small></td><td><button type="button" class="button-outline small" @onclick="() => ToggleModeratorAsync(item.UserId, true)">Назначить повторно</button></td></tr>
+            }
+        </tbody></table></div>
+    }
+</section>
+
+@code {
+    private sealed record ModeratorRow(string UserId, string FullName, string Email, string GroupName, string Faculty,
+        DateTime? AssignedAt, int Created, int Published, int Rejected);
+    private sealed record RevokedRow(string UserId, string Name, string Email);
+    private List<ModeratorApplication> _pending = [];
+    private List<ModeratorApplication> _history = [];
+    private List<EventSubmission> _moderatorEvents = [];
+    private Dictionary<string, string> _moderatorNames = new();
+    private List<ModeratorRow> _moderators = [];
+    private List<RevokedRow> _revokedUsers = [];
+    private readonly Dictionary<int, string> _comments = [];
+    private string _actorId = "";
+    private string _message = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        _actorId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "";
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _pending = await Db.ModeratorApplications.Where(x => x.Status == ModeratorApplicationStatus.Pending)
+            .OrderBy(x => x.SubmittedAt).ToListAsync();
+        _history = await Db.ModeratorApplications.AsNoTracking().OrderByDescending(x => x.SubmittedAt).ToListAsync();
+        foreach (var item in _pending) _comments.TryAdd(item.Id, "");
+        var moderators = await UserManager.GetUsersInRoleAsync("Moderator");
+        var modIds = moderators.Select(x => x.Id).ToList();
+        var profiles = await Db.UserProfiles.Where(x => modIds.Contains(x.UserId)).ToDictionaryAsync(x => x.UserId);
+        _moderatorNames = profiles.ToDictionary(x => x.Key, x => x.Value.FullName);
+        _moderatorEvents = await Db.EventSubmissions.AsNoTracking()
+            .Where(x => modIds.Contains(x.SubmittedByUserId))
+            .OrderByDescending(x => x.SubmittedAt).ToListAsync();
+        var submissions = await Db.EventSubmissions.Where(x => modIds.Contains(x.SubmittedByUserId))
+            .GroupBy(x => x.SubmittedByUserId)
+            .Select(g => new { UserId = g.Key, Created = g.Count(), Published = g.Count(x => x.Status == EventSubmissionStatus.Published), Rejected = g.Count(x => x.Status == EventSubmissionStatus.Rejected) })
+            .ToListAsync();
+        var acceptedRows = await Db.ModeratorApplications.Where(x => modIds.Contains(x.UserId) && x.Status == ModeratorApplicationStatus.Accepted)
+            .OrderByDescending(x => x.ReviewedAt).ToListAsync();
+        var acceptedApplications = acceptedRows.GroupBy(x => x.UserId).ToDictionary(x => x.Key, x => x.First());
+        var assignmentDates = await Db.AdminAuditLogs.Where(x => modIds.Contains(x.TargetUserId) && x.Action == "ModeratorGranted")
+            .GroupBy(x => x.TargetUserId).Select(g => new { UserId = g.Key, Date = g.Max(x => x.CreatedAt) }).ToDictionaryAsync(x => x.UserId, x => (DateTime?)x.Date);
+        _moderators = moderators.Select(user =>
+        {
+            profiles.TryGetValue(user.Id, out var profile);
+            var stats = submissions.FirstOrDefault(x => x.UserId == user.Id);
+            acceptedApplications.TryGetValue(user.Id, out var application);
+            return new ModeratorRow(user.Id, profile?.FullName ?? user.UserName ?? "Пользователь",
+                user.Email ?? "", application?.GroupName ?? "",
+                string.IsNullOrWhiteSpace(profile?.Faculty) ? application?.Faculty ?? "" : profile.Faculty,
+                assignmentDates.GetValueOrDefault(user.Id),
+                stats?.Created ?? 0, stats?.Published ?? 0, stats?.Rejected ?? 0);
+        }).ToList();
+
+        var revokedIds = await Db.AdminAuditLogs.Where(x => x.Action == "ModeratorRevoked")
+            .GroupBy(x => x.TargetUserId).Select(g => new { UserId = g.Key, Date = g.Max(x => x.CreatedAt) })
+            .ToListAsync();
+        var revoked = revokedIds.Where(x => !modIds.Contains(x.UserId)).ToList();
+        var revokedUserIds = revoked.Select(x => x.UserId).ToList();
+        var revokedUsers = await UserManager.Users.Where(x => revokedUserIds.Contains(x.Id)).ToListAsync();
+        _revokedUsers = revokedUsers.Select(user => new RevokedRow(user.Id,
+            profiles.GetValueOrDefault(user.Id)?.FullName ?? user.UserName ?? "Пользователь", user.Email ?? "")).ToList();
+    }
+
+    private async Task ReviewApplicationAsync(int id, bool approve)
+    {
+        var application = await Db.ModeratorApplications.FirstOrDefaultAsync(x => x.Id == id && x.Status == ModeratorApplicationStatus.Pending);
+        if (application is null) { _message = "Заявка уже обработана."; await ReloadAsync(); return; }
+        var user = await UserManager.FindByIdAsync(application.UserId);
+        if (user is null) { _message = "Пользователь не найден."; return; }
+        var comment = (_comments.GetValueOrDefault(id) ?? "").Trim();
+        if (comment.Length > 1200) { _message = "Комментарий слишком длинный."; return; }
+        if (approve)
+        {
+            var result = await UserManager.AddToRoleAsync(user, "Moderator");
+            if (!result.Succeeded && !await UserManager.IsInRoleAsync(user, "Moderator"))
+            { _message = string.Join("; ", result.Errors.Select(x => x.Description)); return; }
+            await UserManager.UpdateSecurityStampAsync(user);
+            application.Status = ModeratorApplicationStatus.Accepted;
+            application.AdminComment = string.IsNullOrWhiteSpace(comment) ? "Заявка принята. Тебе назначен статус модератора." : comment;
+            Db.AdminAuditLogs.Add(new AdminAuditLog { Action = "ModeratorGranted", ActorUserId = _actorId, TargetUserId = user.Id, Details = application.AdminComment });
+            _message = "Заявка принята, роль Moderator назначена.";
+        }
+        else
+        {
+            application.Status = ModeratorApplicationStatus.Rejected;
+            application.AdminComment = string.IsNullOrWhiteSpace(comment) ? "Заявка отклонена администратором." : comment;
+            Db.AdminAuditLogs.Add(new AdminAuditLog { Action = "ModeratorApplicationRejected", ActorUserId = _actorId, TargetUserId = user.Id, Details = application.AdminComment });
+            _message = "Заявка отклонена.";
+        }
+        application.ReviewedAt = DateTime.UtcNow;
+        application.ReviewedByUserId = _actorId;
+        await Db.SaveChangesAsync();
+        await ReloadAsync();
+    }
+
+    private async Task ToggleModeratorAsync(string userId, bool grant)
+    {
+        var user = await UserManager.FindByIdAsync(userId);
+        if (user is null) return;
+        var isModerator = await UserManager.IsInRoleAsync(user, "Moderator");
+        if (grant && !isModerator)
+        {
+            var result = await UserManager.AddToRoleAsync(user, "Moderator");
+            if (!result.Succeeded) { _message = string.Join("; ", result.Errors.Select(x => x.Description)); return; }
+            await UserManager.UpdateSecurityStampAsync(user);
+        }
+        else if (!grant && isModerator)
+        {
+            var result = await UserManager.RemoveFromRoleAsync(user, "Moderator");
+            if (!result.Succeeded) { _message = string.Join("; ", result.Errors.Select(x => x.Description)); return; }
+            await UserManager.UpdateSecurityStampAsync(user);
+        }
+        else return;
+
+        Db.AdminAuditLogs.Add(new AdminAuditLog
+        {
+            Action = grant ? "ModeratorGranted" : "ModeratorRevoked",
+            ActorUserId = _actorId,
+            TargetUserId = userId,
+            Details = grant ? "Роль модератора назначена администратором." : "Роль модератора снята администратором."
+        });
+        await Db.SaveChangesAsync();
+        _message = grant ? "Права модератора назначены." : "Права модератора сняты. Опубликованные мероприятия сохранены.";
+        await ReloadAsync();
+    }
+}
